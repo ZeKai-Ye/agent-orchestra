@@ -5,6 +5,26 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Removed (ADR 0012)
+
+- **Git claims** for outside contributors: `coord_git.py`, `orchestra claim|beat|release|reap`, `join.txt`,
+  `join.json`, the claim check in `orchestra merge` and `merge --allow-unsigned`. The board covers the same
+  need for peer developers, atomically across tasks. `handle add|list` stays (the board verifies against it).
+- **Autonomous rounds**: `roadmap.py`, `research.py`, `critic.py`, `orchestra roadmap|research|review|critic`,
+  the gate's `deliverable` step, roles `research`/`critic`, the `refuted` merge block, `[critic]`,
+  `[roadmap] require_red`, `scheduler.research_share`, the `critic_stats` table, `roadmap/` and `reviews/`.
+  The benchmark's critic config (`agent_run.py --critic`) is unaffected.
+- **Board split mode**: `board split|grant`, grants, `[coordination] cross_domain = "split"` (now refused
+  with a pointer), `board --mode`, and `bench multidev --mode split`. `none`, `ghflow`, `issue` and
+  `stack` give identical `bench multidev` summaries before and after (10 seeds).
+- `release/agent-orchestra-0.5.1/` and its zip (predated the v0.7.0 security fixes).
+
+### Changed
+
+- Docs consolidated from 18 files to 9 around one architecture document (`docs/01-architecture.md`);
+  old numbers map to new ones in `docs/README.md`. Research narrative was cut to its conclusions.
+- `init` template: drops `[critic]` and `[roadmap]`, adds `[coordination] stack = true`.
+
 ### Added
 
 - **`orchestra bench`** (`run`, `validate`, `list`, `history`, `compare`): runs a fixed task suite under

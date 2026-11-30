@@ -1,32 +1,40 @@
-# 文档地图 / Documentation map
+# 文档地图
 
-每篇只回答一个问题。先读 `00`。
+先读 [01 整体架构](01-architecture.md)，再读 [00 局限](00-limitations.md)。其余每篇展开架构里的一层，或者讲怎么量、怎么用、怎么改。
 
-| 文件 | 回答什么 | 性质 |
-| --- | --- | --- |
-| [00-limitations.md](00-limitations.md) | **现在做不到什么？** 安全、正确性、规模、吞吐、运维的局限清单 | 事实，随代码更新 |
-| [01-feasibility-review.md](01-feasibility-review.md) | 原始方案可行吗，哪些必须改？ | 历史审核（v0.1 之前），末尾标注落地状态 |
-| [02-architecture.md](02-architecture.md) | 有哪些组件，契约是什么？ | 设计，与代码一致 |
-| [03-data-model-and-protocol.md](03-data-model-and-protocol.md) | 存了什么，状态机、租约、验收标准怎么走？不变量是哪些？ | 设计，与代码一致 |
-| [04-gates-risk-security.md](04-gates-risk-security.md) | 改动要过哪些门，谁有权批，信任边界在哪？ | 设计，已实现与未实现分开标注 |
-| [05-metrics-and-roadmap.md](05-metrics-and-roadmap.md) | 怎么衡量，瓶颈在哪？ | 指标字典 + 容量模型 |
-| [06-references.md](06-references.md) | 外部已经知道什么？ | 证据，2026-11-22 |
-| [07-implementation-log.md](07-implementation-log.md) | 实际实现了什么，试过又放弃了什么？ | **事实记录，每次合并更新** |
-| [08-development-guide.md](08-development-guide.md) | 怎么加门禁、租约模式、适配器而不破坏设计？ | 流程 |
-| [09-case-pequalnp.md](09-case-pequalnp.md) | 一个真实的 agent 舰队怎么协作？我们采纳了什么？ | 案例，2026-11-24 |
-| [10-loop.md](10-loop.md) | supervisor 循环怎么一直干活又不失控？ | 设计 + 实测 |
-| [11-rounds.md](11-rounds.md) | 自主轮次：队列、验收、三查、提拔、critic | 设计，与代码一致 |
-| [12-join.md](12-join.md) | 外部 agent 怎么凭一份粘贴的文件加入？ | 协议，与代码一致 |
-| [13-disconnect.md](13-disconnect.md) | agent 断线后任务归谁？ | 设计，与代码一致 |
-| [14-local-fleet.md](14-local-fleet.md) | 今天怎么在自己的项目上跑 N 个本地 agent？ | 操作手册（Windows） |
-| [15-session-report.md](15-session-report.md) | 怎么留一份能交给架构评审的会话记录？ | 命令，与代码一致 |
-| [16-bench.md](16-bench.md) | 一个架构改动到底有没有用、花了多少？ | 评测方法 + 命令，与代码一致 |
-| [17-multi-developer-directions.md](17-multi-developer-directions.md) | 多个开发者各带一队 agent 时，缺什么、下一步研究和测什么？跨 domain 任务用 issue 还是拆分？ | 方案 + 基准结果（§9：选 issue；§10：issue + stack 超过 GitHub flow baseline），2026-11-29 |
+| 文件 | 回答什么 |
+| --- | --- |
+| [00-limitations.md](00-limitations.md) | 现在做不到什么？按风险排序、带编号的唯一清单 |
+| [01-architecture.md](01-architecture.md) | **整体架构**：要解决的问题、四层、一个任务的全过程、组件、契约、不变量、设计取舍、下一步 |
+| [02-protocol.md](02-protocol.md) | 单机层：存了什么、状态机、租约与准入、死路、验收标准、断联 |
+| [03-gates-and-trust.md](03-gates-and-trust.md) | 裁判层：门禁顺序、风险分档、两种签名、信任边界 |
+| [04-loop.md](04-loop.md) | supervisor 循环：每轮的硬约束、轮内续期、token 计量 |
+| [05-multi-developer.md](05-multi-developer.md) | 跨开发者层：board、issue、stack，以及选型的依据 |
+| [06-bench.md](06-bench.md) | 测量层：任务集基准与多开发者模拟 |
+| [07-operations.md](07-operations.md) | 操作手册：准备、切任务、跑 agent、合并、故障、会话报告 |
+| [08-development.md](08-development.md) | 开发指南：常见改动、测试规矩、发布与 ADR、试过又改掉的做法、外部依据 |
 
 ## 规则
 
-- 版本变更的细节在 [CHANGELOG.md](../CHANGELOG.md)，文档里不重复记录"哪一版加了什么"。
-- `01`–`05` 描述**设计**，`07` 描述**实际行为**，`00` 描述**做不到的**。三者冲突时以代码为准，并修正文档。
-- 行为变了必须改 `07`；新增或解决一条局限必须改 `00`；改冻结决策要新开 [ADR](../adr/)。
-- `06` 里的引用必须写明它支持或反驳了哪一条。
-- 每篇文档末尾的"边界"只链接到 `00` 的条目编号，不再各写一份。
+- 架构变了改 `01`；某一层的行为变了改对应的 `02`–`06`；新增或解决一条局限改 `00`。
+- 版本流水只写在 [CHANGELOG.md](../CHANGELOG.md)，文档里不重复"哪一版加了什么"。研究过程不进文档，只留结论和依据。
+- 文档和代码冲突时以代码为准，并修正文档。冻结的决定在 [adr/](../adr/)。
+- 其它文档提到局限时只写 `00` 的编号，不各写一份。
+
+## 旧编号对照（2026-11-30 之前）
+
+CHANGELOG 和 ADR 里引用的旧文档已经合并：
+
+| 旧文档 | 现在在 |
+| --- | --- |
+| 01 可行性审核、05 指标与容量、06 参考、09 pequalnp 案例 | [01](01-architecture.md) §8、[08](08-development.md) §6 |
+| 02 架构 | [01](01-architecture.md) |
+| 03 数据模型、13 断联 | [02](02-protocol.md) |
+| 04 门禁与安全 | [03](03-gates-and-trust.md) |
+| 07 实现记录 | 组件与测试证据在 [01](01-architecture.md) §5、§7；试过又改掉的在 [08](08-development.md) §5 |
+| 08 开发指南 | [08](08-development.md) |
+| 10 循环 | [04](04-loop.md) |
+| 11 自主轮次、12 外部加入 | 功能已移除（[08](08-development.md) §5 第 15、18 条） |
+| 14 本机编队、15 会话报告 | [07](07-operations.md) |
+| 16 基准 | [06](06-bench.md) |
+| 17 多开发者方向 | [05](05-multi-developer.md) |
