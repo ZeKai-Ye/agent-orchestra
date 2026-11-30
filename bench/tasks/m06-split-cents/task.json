@@ -1,0 +1,10 @@
+{
+  "id": "m06-split-cents",
+  "title": "split() loses or invents cents",
+  "tier": "medium",
+  "kind": "patch",
+  "issue": "`money.split(total_cents, parts)` divides an amount in integer cents into `parts` shares.\n`split(100, 3)` returns `[33, 33, 33]` (one cent lost) and float maths sometimes produces\nnon-integers. Requirements: return a list of `parts` ints whose sum is exactly `total_cents`;\nshares differ by at most one cent; the larger shares come first. Negative totals are split the\nsame way by magnitude, all shares carry the sign (e.g. `split(-5, 2)` -> `[-3, -2]`).\n`parts < 1` or a non-int total raises `ValueError`.\n",
+  "scope": [
+    "money"
+  ]
+}

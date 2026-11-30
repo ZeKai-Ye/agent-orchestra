@@ -1,0 +1,185 @@
+{
+ "id": "md06-wide",
+ "title": "an additive contract with many consumers",
+ "domains": {
+  "billing": {
+   "paths": [
+    "app/billing"
+   ],
+   "owners": [
+    "dev-a"
+   ]
+  },
+  "notify": {
+   "paths": [
+    "app/notify"
+   ],
+   "owners": [
+    "dev-b"
+   ]
+  },
+  "core": {
+   "paths": [
+    "app/core"
+   ],
+   "owners": [
+    "dev-c"
+   ]
+  }
+ },
+ "interfaces": [
+  "app/core/config.py"
+ ],
+ "developers": {
+  "dev-a": {
+   "online": [
+    1,
+    9
+   ],
+   "agents": 2
+  },
+  "dev-b": {
+   "online": [
+    9,
+    17
+   ],
+   "agents": 2
+  },
+  "dev-c": {
+   "online": [
+    15,
+    23
+   ],
+   "agents": 2
+  }
+ },
+ "files": {
+  "app/__init__.py": "",
+  "app/billing/__init__.py": "",
+  "app/notify/__init__.py": "",
+  "app/core/__init__.py": "",
+  "tests/__init__.py": "",
+  "app/core/config.py": "VALUES = {\"limit\": \"5\", \"retries\": \"3\", \"batch\": \"10\", \"rate\": \"2\"}\n\n\ndef get(key):\n    return VALUES[key]\n",
+  "app/billing/limits.py": "from app.core.config import get\n\n\ndef limit():\n    return int(get(\"limit\"))\n",
+  "app/billing/retry.py": "from app.core.config import get\n\n\ndef retries():\n    return int(get(\"retries\"))\n",
+  "app/notify/batch.py": "from app.core.config import get\n\n\ndef batch_size():\n    return int(get(\"batch\"))\n",
+  "app/notify/rate.py": "from app.core.config import get\n\n\ndef rate():\n    return int(get(\"rate\"))\n",
+  "app/notify/other.py": "def other():\n    return 0\n"
+ },
+ "items": [
+  {
+   "id": "W1",
+   "dev": "dev-c",
+   "title": "consumers use typed get_int",
+   "at": 0,
+   "hours": 3,
+   "discover_after": 0.25,
+   "scope": [
+    "app/core/config.py"
+   ],
+   "needs": [
+    "app/core/config.py",
+    "app/billing/limits.py",
+    "app/billing/retry.py",
+    "app/notify/batch.py",
+    "app/notify/rate.py"
+   ],
+   "split": [
+    {
+     "key": "contract",
+     "paths": [
+      "app/core/config.py"
+     ],
+     "contract": true,
+     "variant": "compat",
+     "hours": 0.5
+    },
+    {
+     "key": "billing",
+     "paths": [
+      "app/billing/limits.py",
+      "app/billing/retry.py"
+     ],
+     "hours": 1
+    },
+    {
+     "key": "notify",
+     "paths": [
+      "app/notify/batch.py",
+      "app/notify/rate.py"
+     ],
+     "hours": 1
+    }
+   ]
+  },
+  {
+   "id": "W2",
+   "dev": "dev-a",
+   "title": "retries capped at 10",
+   "at": 1,
+   "hours": 1,
+   "scope": [
+    "app/billing/retry.py"
+   ]
+  },
+  {
+   "id": "W3",
+   "dev": "dev-b",
+   "title": "rate has a floor of 1",
+   "at": 1.5,
+   "hours": 1,
+   "scope": [
+    "app/notify/rate.py"
+   ]
+  },
+  {
+   "id": "W4",
+   "dev": "dev-b",
+   "title": "other returns 1",
+   "at": 2,
+   "hours": 0.5,
+   "scope": [
+    "app/notify/other.py"
+   ]
+  }
+ ],
+ "writes": {
+  "W1": {
+   "app/core/config.py": {
+    "default": "VALUES = {\"limit\": \"5\", \"retries\": \"3\", \"batch\": \"10\", \"rate\": \"2\"}\n\n\ndef get(key):\n    return VALUES[key]\n\n\ndef get_int(key):\n    return int(VALUES[key])\n",
+    "#compat": "VALUES = {\"limit\": \"5\", \"retries\": \"3\", \"batch\": \"10\", \"rate\": \"2\"}\n\n\ndef get(key):\n    return VALUES[key]\n\n\ndef get_int(key):\n    return int(VALUES[key])\n"
+   },
+   "app/billing/limits.py": "from app.core.config import get_int\n\n\ndef limit():\n    return get_int(\"limit\")\n",
+   "app/billing/retry.py": {
+    "default": "from app.core.config import get_int\n\n\ndef retries():\n    return get_int(\"retries\")\n",
+    "@W2": "from app.core.config import get_int\n\n\ndef retries():\n    return min(10, get_int(\"retries\"))\n"
+   },
+   "app/notify/batch.py": "from app.core.config import get_int\n\n\ndef batch_size():\n    return get_int(\"batch\")\n",
+   "app/notify/rate.py": {
+    "default": "from app.core.config import get_int\n\n\ndef rate():\n    return get_int(\"rate\")\n",
+    "@W3": "from app.core.config import get_int\n\n\ndef rate():\n    return max(1, get_int(\"rate\"))\n"
+   }
+  },
+  "W2": {
+   "app/billing/retry.py": {
+    "default": "from app.core.config import get\n\n\ndef retries():\n    return min(10, int(get(\"retries\")))\n",
+    "@W1": "from app.core.config import get_int\n\n\ndef retries():\n    return min(10, get_int(\"retries\"))\n"
+   }
+  },
+  "W3": {
+   "app/notify/rate.py": {
+    "default": "from app.core.config import get\n\n\ndef rate():\n    return max(1, int(get(\"rate\")))\n",
+    "@W1": "from app.core.config import get_int\n\n\ndef rate():\n    return max(1, get_int(\"rate\"))\n"
+   }
+  },
+  "W4": {
+   "app/notify/other.py": "def other():\n    return 1\n"
+  }
+ },
+ "hidden": {
+  "W1": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_typed(self):\n        import inspect\n        from app.billing import limits, retry\n        from app.notify import batch, rate\n        for mod in (limits, retry, batch, rate):\n            self.assertIn(\"get_int\", inspect.getsource(mod))\n        self.assertEqual(limits.limit(), 5)\n        self.assertEqual(batch.batch_size(), 10)\n",
+  "W2": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_cap(self):\n        from app.core import config\n        from app.billing.retry import retries\n        config.VALUES[\"retries\"] = \"50\"\n        self.assertEqual(retries(), 10)\n",
+  "W3": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_floor(self):\n        from app.core import config\n        from app.notify.rate import rate\n        config.VALUES[\"rate\"] = \"0\"\n        self.assertEqual(rate(), 1)\n",
+  "W4": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_other(self):\n        from app.notify.other import other\n        self.assertEqual(other(), 1)\n"
+ }
+}

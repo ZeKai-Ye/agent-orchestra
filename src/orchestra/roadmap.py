@@ -17,6 +17,7 @@ import subprocess
 from pathlib import Path
 
 from .critic import record as critic_record
+from .envscrub import scrub_env
 from .ledger import LedgerError
 
 STATUSES = ("later", "next", "done", "dropped")
@@ -111,6 +112,32 @@ def get(items: list[dict], item_id: str) -> dict:
     raise RoadmapError(f"unknown roadmap item: {item_id}")
 
 
+# Machine-written accept commands are executed by the gate on the maintainer's machine, so
+# a research agent may only propose "run this test module", never an arbitrary shell line.
+MACHINE_ACCEPT_RUNNERS = (
+    "python -m unittest ",
+    "python3 -m unittest ",
+    "py -m unittest ",
+    "python -m pytest ",
+    "python3 -m pytest ",
+    "py -m pytest ",
+)
+SHELL_METACHARS = re.compile(r"[;&|`$<>(){}\n\r]")
+
+
+def is_machine_origin(item: dict) -> bool:
+    return str(item.get("origin", "human")).startswith("research:")
+
+
+def accept_is_safe(command: str) -> bool:
+    """True when a machine-proposed accept command is a plain test-runner invocation."""
+
+    text = command.strip()
+    if not text or SHELL_METACHARS.search(text):
+        return False
+    return any(text.startswith(prefix) and len(text) > len(prefix) for prefix in MACHINE_ACCEPT_RUNNERS)
+
+
 def triage(repo: Path, item: dict, items: list[dict] | None = None) -> dict:
     """Cheap feasibility: can this item be run at all, without running it yet?"""
 
@@ -126,6 +153,14 @@ def triage(repo: Path, item: dict, items: list[dict] | None = None) -> dict:
         checks["accept-runnable"] = bool(shutil.which(executable))
     if not checks["accept-runnable"]:
         notes.append(f"accept command not found: {executable!r}")
+    if is_machine_origin(item):
+        checks["accept-safe"] = accept_is_safe(str(item.get("accept", "")))
+        if not checks["accept-safe"]:
+            notes.append("machine-proposed accept must be `python -m unittest|pytest <target>` without shell syntax")
+    if item.get("accept_green"):
+        # promote_item ran it on the base and it already passed: it cannot tell done from not-done
+        checks["accept-red"] = False
+        notes.append(f"accept already passes before any work ({item['accept_green'].get('at')}): vacuous")
 
     missing = [path for path in item.get("scope", []) if not (repo / path).exists() and not (repo / path).parent.exists()]
     checks["scope-exists"] = not missing
@@ -147,7 +182,13 @@ def triage(repo: Path, item: dict, items: list[dict] | None = None) -> dict:
     score = 0.4 * checks["accept-runnable"] + 0.4 * checks["scope-exists"] + 0.2 * checks["scope-free"]
     if item.get("size") == "L":
         score -= 0.1
-    feasible = checks["accept-runnable"] and checks["scope-exists"] and score >= 0.6
+    feasible = (
+        checks["accept-runnable"]
+        and checks["scope-exists"]
+        and checks.get("accept-safe", True)
+        and checks.get("accept-red", True)
+        and score >= 0.6
+    )
     return {
         "score": round(score, 2),
         "checks": checks,
@@ -167,7 +208,7 @@ def set_status(repo: Path, item_id: str, status: str, **fields) -> dict:
     return item
 
 
-def run_accept(ctx, item: dict) -> dict:
+def run_accept(ctx, item: dict, cwd: Path | None = None) -> dict:
     """Run the item's own verdict. This is the only way an item becomes done."""
 
     command = str(item.get("accept", "")).strip()
@@ -175,7 +216,8 @@ def run_accept(ctx, item: dict) -> dict:
         raise RoadmapError(f"{item['id']} has no acceptance command")
     proc = subprocess.run(
         command,
-        cwd=str(ctx.repo),
+        cwd=str(cwd or ctx.repo),
+        env=scrub_env()[0],
         shell=True,
         capture_output=True,
         text=True,
@@ -211,7 +253,8 @@ def accept_item(ctx, item_id: str) -> dict:
     return {"item": updated, "verdict": verdict, "tasks": [task["id"] for task in merged]}
 
 
-def promote_item(ctx, item_id: str, *, intent: str | None = None, role: str = "patch") -> dict:
+def promote_item(ctx, item_id: str, *, intent: str | None = None, role: str = "patch",
+                 allow_green: bool = False, require_red: bool | None = None) -> dict:
     """Move one feasible Later item to Next and create the task that will do it."""
 
     items = load(ctx.repo)
@@ -232,6 +275,21 @@ def promote_item(ctx, item_id: str, *, intent: str | None = None, role: str = "p
         raise RoadmapError(
             f"{item_id} has no accept criterion; promoting it would create a task nobody can review"
         )
+    # Red before green: an accept command that already passes on the base cannot tell
+    # "done" from "not done" (R-0001..R-0003 reused an unrelated, already-green suite).
+    before = run_accept(ctx, item)
+    if before["ok"]:
+        green = {"at": ctx.clock.iso(), "detail": before["detail"]}
+        if require_red is None:
+            require_red = bool(ctx.config.get("roadmap.require_red", False)) if ctx.config else False
+        if require_red and not allow_green:
+            set_status(ctx.repo, item_id, "later", accept_green=green)
+            raise RoadmapError(
+                f"{item_id}: accept already passes before any work, so it cannot verify the item. "
+                "Give it a criterion that fails today (or pass --allow-green if this is a regression guard)"
+            )
+        feasibility = {**feasibility, "warnings": feasibility.get("warnings", []) + [
+            "accept passes before any work: probably vacuous"]}
     task = ctx.ledger.create(
         title=f"{item_id}: {item['title']}",
         role=role,

@@ -1,0 +1,10 @@
+{
+  "id": "h03-typed-settings",
+  "title": "Replace the settings dict with a validated Settings object",
+  "tier": "hard",
+  "kind": "cross_module",
+  "issue": "`appcfg.config.load(env)` returns a plain dict, so `server` and `worker` each re-parse and\nre-validate values (and disagree: `server` crashes on `APP_PORT=\" 8080 \"`). Introduce a single\ntyped object and use it in both consumers:\n\n* `appcfg.config.Settings` - frozen dataclass with `host: str = \"127.0.0.1\"`,\n  `port: int = 8000`, `workers: int = 2`, `debug: bool = False`.\n* `appcfg.config.load(env: dict) -> Settings` reads `APP_HOST`, `APP_PORT`, `APP_WORKERS`,\n  `APP_DEBUG`; values are stripped; ints parsed; port must be 1..65535 and workers >= 1,\n  otherwise `ValueError` naming the variable; debug accepts `1/true/yes/on` and `0/false/no/off`\n  (case-insensitive), anything else is a `ValueError`. Unknown `APP_*` keys raise `ValueError`.\n* `appcfg.server.bind_address(settings)` -> `\"host:port\"`; `appcfg.worker.pool_size(settings)`\n  returns `1` in debug mode, otherwise `workers`.\n",
+  "scope": [
+    "appcfg"
+  ]
+}

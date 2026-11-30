@@ -1,0 +1,10 @@
+{
+  "id": "h04-expr-precedence",
+  "title": "calc.evaluate() ignores precedence and parentheses",
+  "tier": "hard",
+  "kind": "feature",
+  "issue": "`calc.evaluate(\"2 + 3 * 4\")` returns 20 because it folds left to right, and parentheses and\nunary minus are not supported. Implement a real expression evaluator over:\n\n* integers and decimals (`3`, `0.5`, `.5`), `+ - * /`, parentheses, unary `-` and `+`;\n* `*` and `/` bind tighter than `+` and `-`; all are left-associative;\n* `**` is right-associative and binds tighter than unary minus (`-2 ** 2 == -4`,\n  `2 ** 3 ** 2 == 512`);\n* whitespace is ignored; results are `int` when every operand and result is integral and\n  `/` is not used, otherwise `float`;\n* division by zero raises `ZeroDivisionError`; any syntax error raises `ValueError`.\n\nDo not use `eval`, `ast` or `compile`.\n",
+  "scope": [
+    "calc"
+  ]
+}

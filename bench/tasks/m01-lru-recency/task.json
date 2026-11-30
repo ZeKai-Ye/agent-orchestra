@@ -1,0 +1,10 @@
+{
+  "id": "m01-lru-recency",
+  "title": "LRUCache evicts the wrong entry",
+  "tier": "medium",
+  "kind": "patch",
+  "issue": "`cachekit.LRUCache` evicts the oldest *inserted* key, not the least recently *used* one:\nreading a key with `get` does not protect it. Fix it so that both `get` (on a hit) and `put`\n(insert or overwrite) mark a key as most recently used, and inserting beyond `capacity` evicts\nthe least recently used key. `get` on a miss returns the `default` argument (None by default).\n`capacity` must be >= 1, otherwise the constructor raises `ValueError`.\n`len(cache)` and `key in cache` must work; `in` must NOT count as a use.\n",
+  "scope": [
+    "cachekit"
+  ]
+}

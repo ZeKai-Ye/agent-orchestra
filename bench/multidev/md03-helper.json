@@ -1,0 +1,143 @@
+{
+ "id": "md03-helper",
+ "title": "a helper that lives in another domain",
+ "domains": {
+  "billing": {
+   "paths": [
+    "app/billing"
+   ],
+   "owners": [
+    "dev-a"
+   ]
+  },
+  "notify": {
+   "paths": [
+    "app/notify"
+   ],
+   "owners": [
+    "dev-b"
+   ]
+  },
+  "core": {
+   "paths": [
+    "app/core"
+   ],
+   "owners": [
+    "dev-c"
+   ]
+  }
+ },
+ "interfaces": [],
+ "developers": {
+  "dev-a": {
+   "online": [
+    1,
+    9
+   ],
+   "agents": 2
+  },
+  "dev-b": {
+   "online": [
+    9,
+    17
+   ],
+   "agents": 2
+  },
+  "dev-c": {
+   "online": [
+    15,
+    23
+   ],
+   "agents": 2
+  }
+ },
+ "files": {
+  "app/__init__.py": "",
+  "app/billing/__init__.py": "",
+  "app/notify/__init__.py": "",
+  "app/core/__init__.py": "",
+  "tests/__init__.py": "",
+  "app/notify/format.py": "def bold(s):\n    return f\"*{s}*\"\n",
+  "app/billing/export.py": "def export_row(name, cents):\n    return f\"{name},{cents}\"\n",
+  "app/core/ids.py": "def next_id(n):\n    return n + 1\n",
+  "tests/test_format.py": "import unittest\nfrom app.notify.format import bold\n\n\nclass T(unittest.TestCase):\n    def test_bold(self):\n        self.assertEqual(bold(\"x\"), \"*x*\")\n"
+ },
+ "items": [
+  {
+   "id": "W1",
+   "dev": "dev-a",
+   "title": "export escapes commas",
+   "at": 0,
+   "hours": 1,
+   "discover_after": 0.5,
+   "scope": [
+    "app/billing/export.py"
+   ],
+   "needs": [
+    "app/billing/export.py",
+    "app/notify/format.py"
+   ],
+   "split": [
+    {
+     "key": "notify",
+     "paths": [
+      "app/notify/format.py"
+     ],
+     "hours": 0.5
+    },
+    {
+     "key": "billing",
+     "paths": [
+      "app/billing/export.py"
+     ],
+     "hours": 0.5
+    }
+   ]
+  },
+  {
+   "id": "W2",
+   "dev": "dev-b",
+   "title": "bold uses double asterisks",
+   "at": 0.5,
+   "hours": 0.75,
+   "scope": [
+    "app/notify/format.py",
+    "tests/test_format.py"
+   ]
+  },
+  {
+   "id": "W3",
+   "dev": "dev-c",
+   "title": "ids start at 100",
+   "at": 2,
+   "hours": 0.5,
+   "scope": [
+    "app/core/ids.py"
+   ]
+  }
+ ],
+ "writes": {
+  "W1": {
+   "app/notify/format.py": {
+    "default": "def bold(s):\n    return f\"*{s}*\"\n\n\ndef csv_escape(s):\n    return f'\"{s}\"' if \",\" in s else s\n",
+    "@W2": "def bold(s):\n    return f\"**{s}**\"\n\n\ndef csv_escape(s):\n    return f'\"{s}\"' if \",\" in s else s\n"
+   },
+   "app/billing/export.py": "from app.notify.format import csv_escape\n\n\ndef export_row(name, cents):\n    return f\"{csv_escape(name)},{cents}\"\n"
+  },
+  "W2": {
+   "app/notify/format.py": {
+    "default": "def bold(s):\n    return f\"**{s}**\"\n",
+    "@W1": "def bold(s):\n    return f\"**{s}**\"\n\n\ndef csv_escape(s):\n    return f'\"{s}\"' if \",\" in s else s\n"
+   },
+   "tests/test_format.py": "import unittest\nfrom app.notify.format import bold\n\n\nclass T(unittest.TestCase):\n    def test_bold(self):\n        self.assertEqual(bold(\"x\"), \"**x**\")\n"
+  },
+  "W3": {
+   "app/core/ids.py": "def next_id(n):\n    return max(n + 1, 100)\n"
+  }
+ },
+ "hidden": {
+  "W1": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_escape(self):\n        from app.billing.export import export_row\n        self.assertEqual(export_row(\"a,b\", 5), '\"a,b\",5')\n        self.assertEqual(export_row(\"ab\", 5), 'ab,5')\n",
+  "W2": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_bold(self):\n        from app.notify.format import bold\n        self.assertEqual(bold(\"x\"), \"**x**\")\n",
+  "W3": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_ids(self):\n        from app.core.ids import next_id\n        self.assertEqual(next_id(1), 100)\n"
+ }
+}

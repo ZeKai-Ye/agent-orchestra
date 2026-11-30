@@ -1,0 +1,10 @@
+{
+  "id": "e05-csv-quoted",
+  "title": "split_row() breaks on quoted commas",
+  "tier": "easy",
+  "kind": "patch",
+  "issue": "`csvlite.split_row('a,\"b,c\",d')` returns `['a', '\"b', 'c\"', 'd']`; expected `['a', 'b,c', 'd']`.\nFollow the usual CSV rules for one line: a field may be wrapped in double quotes, a quoted\nfield may contain commas, and `\"\"` inside a quoted field is a literal `\"`. Empty fields are\nkept (`'a,,b'` -> `['a', '', 'b']`). Do not use the `csv` module (the project wants no\nbehaviour differences between dialects); a hand-written parser is expected.\n",
+  "scope": [
+    "csvlite"
+  ]
+}

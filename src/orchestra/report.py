@@ -164,7 +164,9 @@ def _detail(kind: str, payload: dict) -> str:
     if kind == "agent.finished":
         if payload.get("timed_out"):
             return "timed out"
-        return f"exit {payload.get('exit')} in {payload.get('seconds', '?')}s"
+        usage = payload.get("usage") or {}
+        tokens = f", {usage['tokens']} tokens" if usage.get("metered") and usage.get("tokens") is not None else ""
+        return f"exit {payload.get('exit')} in {payload.get('seconds', '?')}s{tokens}"
     if kind in ("lease.acquired", "lease.released"):
         paths = payload.get("paths") or []
         return ", ".join(paths) if paths else str(payload.get("reason", ""))

@@ -1,0 +1,10 @@
+{
+  "id": "h06-pagination-contract",
+  "title": "iter_all() skips and repeats users across pages",
+  "tier": "hard",
+  "kind": "cross_module",
+  "issue": "Three layers disagree about paging:\n\n* `directory.db.query(offset, limit)` returns rows `[offset, offset+limit)` from the table.\n* `directory.api.list_users(page, per_page)` is documented as 1-based (`page=1` is the first\n  page) and returns `{\"items\": [...], \"next\": <page number or None>}`.\n* `directory.client.iter_all(api, per_page)` should yield every user exactly once, in order.\n\nToday page 1 skips the first `per_page` users, `next` is computed wrongly, and `iter_all`\nstops early when the last page is exactly full. Fix the contract across all three modules:\n`next` is `None` exactly when there are no more rows; `page < 1` or `per_page < 1` raises\n`ValueError` in the API; `iter_all` must work for any table size including 0, and must not\nrequest a page beyond the last non-empty one more than once.\n",
+  "scope": [
+    "directory"
+  ]
+}

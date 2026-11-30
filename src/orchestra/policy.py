@@ -40,8 +40,12 @@ DEFAULTS: dict = {
     "risk": {"rule": []},
     "domains": {},
     "debt": {},
-    "paths": {"protected": ["ledger/**", ".orchestra/**"]},
+    "paths": {"protected": ["ledger/**", ".orchestra/**"], "critical": []},
 }
+
+# Paths that decide who may do what. Changing them is always T2, whatever the config says:
+# the config itself is on this list, so an agent cannot relax it without a human token.
+BUILTIN_CRITICAL = ("config/orchestra.toml", "handles/**")
 
 RISK_ORDER = {"T0": 0, "T1": 1, "T2": 2}
 
@@ -122,6 +126,13 @@ class Config:
     def protected_patterns(self) -> list[str]:
         value = self.get("paths.protected", [])
         return [str(item) for item in value] if isinstance(value, list) else []
+
+    def critical_patterns(self) -> list[str]:
+        """Paths whose change needs a human token (T2): the gate, the policy, the trust roots."""
+
+        value = self.get("paths.critical", [])
+        extra = [str(item) for item in value] if isinstance(value, list) else []
+        return sorted(set(BUILTIN_CRITICAL) | set(extra))
 
 
 def _merge(base: dict, override: dict) -> dict:
@@ -287,6 +298,7 @@ def classify(
     rules: Iterable[dict],
     *,
     protected: Iterable[str] = (),
+    critical: Iterable[str] = BUILTIN_CRITICAL,
 ) -> RiskResult:
     changes = list(changes)
     paths = [path for _status, path in changes]
@@ -301,6 +313,10 @@ def classify(
     for pattern in protected:
         if matches_any_paths(paths, [pattern]):
             raise_to("T1", f"touches protected path {pattern}")
+
+    for pattern in critical:
+        if matches_any_paths(paths, [pattern]):
+            raise_to("T2", f"touches critical path {pattern} (gate, policy or trust root)")
 
     for rule in rules:
         cls = str(rule.get("class", "T1")).upper()
@@ -333,11 +349,39 @@ class ApprovalError(PolicyError):
 APPROVAL_KINDS = ("repo_lease", "merge", "irreversible")
 
 
+LEGACY_KEY = Path(".orchestra") / "approval.key"
+
+
+def _repo_id(repo: Path) -> str:
+    return hashlib.sha256(str(Path(repo).resolve()).lower().encode("utf-8")).hexdigest()[:16]
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(Path(root).resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def key_path(repo: Path) -> Path:
+    """Where the HMAC key lives: never inside the repository.
+
+    Agents run in ``<repo>/.orchestra/worktrees/<task>`` as the same OS user, so a key at
+    ``<repo>/.orchestra/approval.key`` was one ``../../`` away from every worker, which could
+    then mint its own T2 tokens. The default is now per-user, outside every worktree.
+    """
+
     override = os.environ.get(KEY_ENV, "").strip()
-    if override:
-        return Path(override)
-    return Path(repo) / ".orchestra" / "approval.key"
+    path = Path(override) if override else (
+        Path.home() / ".agent-orchestra" / "keys" / f"{_repo_id(repo)}.key"
+    )
+    if _inside(path, repo):
+        raise ApprovalError(
+            f"approval key {path} is inside the repository; agents working there could read it. "
+            f"Point {KEY_ENV} outside {Path(repo).resolve()}"
+        )
+    return path
 
 
 def generate_key(repo: Path, *, force: bool = False) -> Path:
@@ -355,7 +399,14 @@ def generate_key(repo: Path, *, force: bool = False) -> Path:
 
 def read_key(repo: Path) -> bytes:
     path = key_path(repo)
+    legacy = Path(repo) / LEGACY_KEY
     if not path.exists():
+        if legacy.exists():
+            raise ApprovalError(
+                f"refusing the legacy key at {legacy}: it is readable from every agent worktree. "
+                f"Move it out of the repository (to {path}), then rotate it with "
+                f"`orchestra approval keygen --force`, since a worker may already have read it"
+            )
         raise ApprovalError(f"no approval key at {path}; run `orchestra approval keygen`")
     return path.read_text(encoding="utf-8").strip().encode("utf-8")
 

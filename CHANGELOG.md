@@ -5,7 +5,107 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **`orchestra bench`** (`run`, `validate`, `list`, `history`, `compare`): runs a fixed task suite under
+  several configurations, several times each, and grades the result with hidden tests the agent never
+  sees. Reports hidden-test pass rate (mean, stdev, per repeat), false "done" (self-tests pass, hidden
+  fail), agent invocations, wall time, tokens and cost per solved task, and critic veto precision;
+  compares each config to the single-agent baseline with a 2-standard-error noise band. Every run is
+  written to `ledger/bench/<run-id>.json` + `.md` and appended to `ledger/bench/history.jsonl`.
+  docs/16-bench.md.
+- **`bench/`**: 19 tasks (6 easy, 7 medium, 6 hard; 11 patch, 3 feature, 5 cross-module shared-interface
+  changes), each with a fixture, visible tests, hidden tests and a reference solution. `bench validate`
+  proves each is red on the fixture and green with the solution; the full test suite runs it.
+- **Token metering** (limitation O1, recording only): the runner sets `ORCHESTRA_USAGE_FILE` for every
+  agent round and records the summed usage on `agent.finished` and on the loop summary. No report means
+  `metered: false`, never zero. `scripts/agent_run.py` parses `claude --output-format json` and
+  `codex exec --json` (not yet verified against the real CLIs) and marks other agents unmetered.
+- `scripts/agent_run.py --critic`: reviewer prompt that writes a JSON verdict to `$ORCHESTRA_VERDICT_FILE`.
+- **Coordination board** `refs/orchestra/board` (`board.py`, `orchestra board show|new|claim|beat|release|reap|split|grant|approve|check-merge`):
+  one git ref holding tasks, path reservations, grants and approvals, written by whole-table CAS
+  (`push --force-with-lease`). Board-wide task ids, path overlap checked across tasks and clones, domain
+  owners read from `[domains.*] owners`. Two cross-domain modes behind `[coordination] cross_domain`:
+  `issue` (a published issue blocks only its declared paths, drains in-flight work, one blocking issue
+  per domain, every touched owner signs) and `split` (contract child + one child per domain reserved in one
+  CAS, or an owner-signed one-shot grant for up to 3 non-interface files). Grants and approvals are
+  `ssh-keygen -Y` signatures; approvals are bound to `git patch-id --stable`. Partly addresses gaps G1, G2,
+  G4, G5 in docs/17; not yet wired into `loop`/`merge` (limitation D7).
+- **`orchestra bench multidev validate|run`** (`multidev.py`, `bench/multidev/`): discrete-time simulation of
+  several developers with several agents each, in different time zones, under `none`, `issue` and `split`.
+  Scripted agents, real visible and hidden tests, humans as an online-window review queue with review time
+  proportional to diff size. `--git-board` runs every board operation through real clones of a bare origin.
+  Applies the selection rule fixed in docs/17 §7.3. First result: `issue` (docs/17 §9).
+- `bench multidev` modes `ghflow` (baseline: GitHub flow + CODEOWNERS + merge queue) and `stack`; a
+  `--resolve-error` parameter (probability that a rework resolves someone else's change wrongly, default
+  0.3) so that correctness can differ between modes; a fixed "beats the baseline" rule (docs/17 §10.2).
+  Result: `stack` beats the baseline (pass 0.931 vs 0.879, review minutes 136 vs 274, lead time within
+  noise); plain `issue` does not (docs/17 §10).
+- **Stacking on a gated issue** (`[coordination] stack = true`, `orchestra board gate`): once an issue's
+  change has passed its gate, work it blocks may build on top of it; `check-merge` refuses that work until
+  the issue has merged. In `stack` mode owners review only their domain's part of a cross-domain diff.
+
+### Fixed
+
+- `fetch_claims` now prunes: a claim deleted on origin no longer survives in the local clone.
+
+## [0.7.0] - 2026-11-29
+
+Fixes from the 2026-11-29 review. Every item has a regression test in
+`tests/test_review_fixes.py` (or `tests/test_join.py` for the ssh-signed paths) that fails on 0.6.1.
+
+### Security
+
+- **Approval key moved out of the repository.** Default is now
+  `~/.agent-orchestra/keys/<repo-hash>.key`; a key path inside the repo is refused, and a legacy
+  `.orchestra/approval.key` is refused with instructions to move *and rotate* it (agents run in
+  `.orchestra/worktrees/*` and could read it). ADR 0011.
+- **Gate commands get a scrubbed environment**, like the agent: a gate runs the agent's tests, so it
+  was a way around the scrub. Scrubbing moved to `envscrub.py` and now also covers any `*_KEY`,
+  `API_KEY`, `CREDENTIAL`, `SSH_AUTH_SOCK`, `GIT_ASKPASS`, `AZURE_`, `GITLAB_`. Roadmap `accept` runs
+  scrubbed too.
+- **Critical paths are T2.** `config/orchestra.toml` and `handles/**` are always T2 (built in), plus
+  `[paths] critical`. This repository lists its own gate, policy, lease, runner and loop code there.
+- **git claims are verified on every read.** `beat`, `release`, `merge` and `reap` check that the
+  claim is signed by the handle it names; `claim` verifies *before* pushing; `release` and `beat`
+  require `--sign-key` (proof of key possession); `reap` deletes live-but-unsigned claims;
+  `merge` ignores them. `--allow-unsigned` keeps the old behaviour for local experiments.
+- Machine-proposed (`origin = research:*`) roadmap `accept` commands must be a plain
+  `python -m unittest|pytest <target>` without shell syntax.
+
+### Fixed
+
+- Two live write leases on one path: `renew()` resurrected an expired-but-unreaped lease after
+  someone else had acquired the path. Renewing an expired group is now refused (the heartbeat then
+  reports the lease as lost).
+- Scope and risk diffed against the *tip* of main, so every commit that landed on main after the
+  fork counted as the task's change (the T-0012 gate failure). They now diff against the merge-base.
+- `reset_worktree` kept commits from failed attempts (`reset --hard HEAD`); the loop now resets the
+  task branch to the current base, so a committed scope violation no longer survives every round and
+  each round starts from today's main.
+- `gate run` without `--worktree` now gates the task's own worktree when it exists, not the
+  maintainer's checkout.
+- `merge` gated one commit and merged another: the merge worktree was created once and never moved.
+  The sha is now pinned, gated, and merged with `--ff-only <sha>`.
+- WIP / per-holder admission was check-then-act across processes (8 parallel claims with
+  `wip_limit = 2` let 4-7 in). Claims are now serialised by `.orchestra/locks/admission.lock`.
+- `claim --ttl` was unbounded; it is capped by `lease.max_ttl`, and terminal tasks cannot be claimed.
+- `roadmap/STATE.md` restarted at "Round 1" on every run; numbering is now global.
+- The `attempt-budget` step said "exhausted" even when it passed.
+
+### Added
+
+- Red before green: `roadmap promote` runs `accept` on the base first. If it already passes, the item
+  is flagged as probably vacuous; with `[roadmap] require_red = true` (set in this repo) the promote
+  is refused, triage marks the item infeasible, and `research` skips to the next candidate.
+  `--allow-green` overrides for regression guards.
+- `merge --allow-risk` requires `--by <human>`; who accepted the risk is written to the task history
+  and a `task.merged` event (with the sha).
+
+### Changed
+
+- `release` takes `--sign-key` (join.txt / join.json updated). External agents must pass it.
+- `pyproject.toml` version caught up with the package (`0.7.0`).
 
 ## [0.5.1] - 2026-11-24
 

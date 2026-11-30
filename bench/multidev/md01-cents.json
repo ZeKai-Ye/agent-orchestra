@@ -1,0 +1,193 @@
+{
+ "id": "md01-cents",
+ "title": "money in integer cents across billing and notify",
+ "domains": {
+  "billing": {
+   "paths": [
+    "app/billing"
+   ],
+   "owners": [
+    "dev-a"
+   ]
+  },
+  "notify": {
+   "paths": [
+    "app/notify"
+   ],
+   "owners": [
+    "dev-b"
+   ]
+  },
+  "core": {
+   "paths": [
+    "app/core"
+   ],
+   "owners": [
+    "dev-c"
+   ]
+  }
+ },
+ "interfaces": [
+  "app/core/money.py"
+ ],
+ "developers": {
+  "dev-a": {
+   "online": [
+    1,
+    9
+   ],
+   "agents": 2
+  },
+  "dev-b": {
+   "online": [
+    9,
+    17
+   ],
+   "agents": 2
+  },
+  "dev-c": {
+   "online": [
+    15,
+    23
+   ],
+   "agents": 2
+  }
+ },
+ "files": {
+  "app/__init__.py": "",
+  "app/billing/__init__.py": "",
+  "app/notify/__init__.py": "",
+  "app/core/__init__.py": "",
+  "tests/__init__.py": "",
+  "app/core/money.py": "def fmt(amount):\n    return f\"${amount:.2f}\"\n",
+  "app/billing/invoice.py": "from app.core.money import fmt\n\n\ndef invoice_total(lines):\n    return fmt(sum(p * q for p, q in lines))\n",
+  "app/billing/tax.py": "def tax(cents, rate):\n    return int(cents * rate)\n",
+  "app/notify/receipt.py": "from app.core.money import fmt\n\n\ndef receipt(paid):\n    return f\"paid {fmt(paid)}\"\n",
+  "tests/test_billing.py": "import unittest\nfrom app.billing.invoice import invoice_total\n\n\nclass T(unittest.TestCase):\n    def test_total(self):\n        self.assertEqual(invoice_total([(1.5, 2)]), \"$3.00\")\n",
+  "tests/test_notify.py": "import unittest\nfrom app.notify.receipt import receipt\n\n\nclass T(unittest.TestCase):\n    def test_receipt(self):\n        self.assertEqual(receipt(1.5), \"paid $1.50\")\n"
+ },
+ "items": [
+  {
+   "id": "W1",
+   "dev": "dev-a",
+   "title": "invoice totals in integer cents",
+   "at": 0,
+   "hours": 2.5,
+   "discover_after": 0.5,
+   "scope": [
+    "app/billing/invoice.py",
+    "tests/test_billing.py"
+   ],
+   "needs": [
+    "app/billing/invoice.py",
+    "tests/test_billing.py",
+    "app/core/money.py",
+    "app/notify/receipt.py",
+    "tests/test_notify.py"
+   ],
+   "split": [
+    {
+     "key": "contract",
+     "paths": [
+      "app/core/money.py"
+     ],
+     "contract": true,
+     "variant": "compat",
+     "hours": 0.75
+    },
+    {
+     "key": "billing",
+     "paths": [
+      "app/billing/invoice.py",
+      "tests/test_billing.py"
+     ],
+     "hours": 1
+    },
+    {
+     "key": "notify",
+     "paths": [
+      "app/notify/receipt.py",
+      "tests/test_notify.py"
+     ],
+     "hours": 1
+    }
+   ]
+  },
+  {
+   "id": "W2",
+   "dev": "dev-b",
+   "title": "SMS receipt (same amount unit as receipt)",
+   "at": 1,
+   "hours": 1,
+   "scope": [
+    "app/notify/sms.py"
+   ]
+  },
+  {
+   "id": "W3",
+   "dev": "dev-b",
+   "title": "receipt says 'Paid:'",
+   "at": 2,
+   "hours": 1,
+   "scope": [
+    "app/notify/receipt.py",
+    "tests/test_notify.py"
+   ]
+  },
+  {
+   "id": "W4",
+   "dev": "dev-a",
+   "title": "tax rounds half up",
+   "at": 3,
+   "hours": 1,
+   "scope": [
+    "app/billing/tax.py",
+    "tests/test_tax.py"
+   ]
+  }
+ ],
+ "writes": {
+  "W1": {
+   "app/core/money.py": {
+    "default": "def fmt_cents(cents):\n    return f\"${cents // 100}.{cents % 100:02d}\"\n",
+    "#compat": "def fmt(amount):\n    return f\"${amount:.2f}\"\n\n\ndef fmt_cents(cents):\n    return f\"${cents // 100}.{cents % 100:02d}\"\n"
+   },
+   "app/billing/invoice.py": "from app.core.money import fmt_cents\n\n\ndef invoice_total(lines):\n    return fmt_cents(sum(p * q for p, q in lines))\n",
+   "tests/test_billing.py": "import unittest\nfrom app.billing.invoice import invoice_total\n\n\nclass T(unittest.TestCase):\n    def test_total(self):\n        self.assertEqual(invoice_total([(150, 2)]), \"$3.00\")\n",
+   "app/notify/receipt.py": {
+    "default": "from app.core.money import fmt_cents\n\n\ndef receipt(paid_cents):\n    return f\"paid {fmt_cents(paid_cents)}\"\n",
+    "@W3": "from app.core.money import fmt_cents\n\n\ndef receipt(paid_cents):\n    return f\"Paid: {fmt_cents(paid_cents)}\"\n"
+   },
+   "tests/test_notify.py": {
+    "default": "import unittest\nfrom app.notify.receipt import receipt\n\n\nclass T(unittest.TestCase):\n    def test_receipt(self):\n        self.assertEqual(receipt(150), \"paid $1.50\")\n",
+    "@W3": "import unittest\nfrom app.notify.receipt import receipt\n\n\nclass T(unittest.TestCase):\n    def test_receipt(self):\n        self.assertEqual(receipt(150), \"Paid: $1.50\")\n"
+   }
+  },
+  "W2": {
+   "app/notify/sms.py": {
+    "default": "from app.core.money import fmt\n\n\ndef sms_receipt(paid):\n    return \"SMS \" + fmt(paid)\n",
+    "@W1": "from app.core.money import fmt_cents\n\n\ndef sms_receipt(paid_cents):\n    return \"SMS \" + fmt_cents(paid_cents)\n"
+   }
+  },
+  "W3": {
+   "app/notify/receipt.py": {
+    "default": "from app.core.money import fmt\n\n\ndef receipt(paid):\n    return f\"Paid: {fmt(paid)}\"\n",
+    "@W1": "from app.core.money import fmt_cents\n\n\ndef receipt(paid_cents):\n    return f\"Paid: {fmt_cents(paid_cents)}\"\n"
+   },
+   "tests/test_notify.py": {
+    "default": "import unittest\nfrom app.notify.receipt import receipt\n\n\nclass T(unittest.TestCase):\n    def test_receipt(self):\n        self.assertEqual(receipt(1.5), \"Paid: $1.50\")\n",
+    "@W1": "import unittest\nfrom app.notify.receipt import receipt\n\n\nclass T(unittest.TestCase):\n    def test_receipt(self):\n        self.assertEqual(receipt(150), \"Paid: $1.50\")\n"
+   }
+  },
+  "W4": {
+   "app/billing/tax.py": "def tax(cents, rate):\n    return int(cents * rate + 0.5)\n",
+   "tests/test_tax.py": "import unittest\nfrom app.billing.tax import tax\n\n\nclass T(unittest.TestCase):\n    def test_half_up(self):\n        self.assertEqual(tax(5, 0.5), 3)\n"
+  }
+ },
+ "hidden": {
+  "W1": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_cents(self):\n        from app.billing.invoice import invoice_total\n        from app.notify.receipt import receipt\n        self.assertEqual(invoice_total([(150, 2)]), \"$3.00\")\n        self.assertIn(\"$1.50\", receipt(150))\n",
+  "W2": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_sms(self):\n        from app.notify.sms import sms_receipt\n        self.assertEqual(sms_receipt(150), \"SMS $1.50\")\n",
+  "W3": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_wording(self):\n        from app.notify.receipt import receipt\n        self.assertEqual(receipt(150), \"Paid: $1.50\")\n",
+  "W4": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_tax(self):\n        from app.billing.tax import tax\n        self.assertEqual(tax(5, 0.5), 3)\n        self.assertEqual(tax(4, 0.5), 2)\n"
+ }
+}

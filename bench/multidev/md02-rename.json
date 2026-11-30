@@ -1,0 +1,175 @@
+{
+ "id": "md02-rename",
+ "title": "rename a shared model field",
+ "domains": {
+  "billing": {
+   "paths": [
+    "app/billing"
+   ],
+   "owners": [
+    "dev-a"
+   ]
+  },
+  "notify": {
+   "paths": [
+    "app/notify"
+   ],
+   "owners": [
+    "dev-b"
+   ]
+  },
+  "core": {
+   "paths": [
+    "app/core"
+   ],
+   "owners": [
+    "dev-c"
+   ]
+  }
+ },
+ "interfaces": [
+  "app/core/models.py"
+ ],
+ "developers": {
+  "dev-a": {
+   "online": [
+    1,
+    9
+   ],
+   "agents": 2
+  },
+  "dev-b": {
+   "online": [
+    9,
+    17
+   ],
+   "agents": 2
+  },
+  "dev-c": {
+   "online": [
+    15,
+    23
+   ],
+   "agents": 2
+  }
+ },
+ "files": {
+  "app/__init__.py": "",
+  "app/billing/__init__.py": "",
+  "app/notify/__init__.py": "",
+  "app/core/__init__.py": "",
+  "tests/__init__.py": "",
+  "app/core/models.py": "class User:\n    def __init__(self, name, email):\n        self.name = name\n        self.email = email\n",
+  "app/billing/statement.py": "def header(user):\n    return f\"Statement for {user.name}\"\n",
+  "app/notify/greet.py": "def greet(user):\n    return f\"Hi {user.name}\"\n",
+  "app/notify/digest.py": "def digest(items):\n    return \", \".join(items)\n",
+  "tests/test_all.py": "import unittest\nfrom app.core.models import User\nfrom app.billing.statement import header\nfrom app.notify.greet import greet\n\n\nclass T(unittest.TestCase):\n    def test_header(self):\n        self.assertTrue(header(User(\"Ann\", \"a@x\")).startswith(\"Statement for Ann\"))\n\n    def test_greet(self):\n        self.assertEqual(greet(User(\"Ann\", \"a@x\")), \"Hi Ann\")\n"
+ },
+ "items": [
+  {
+   "id": "W1",
+   "dev": "dev-c",
+   "title": "rename User.name to full_name",
+   "at": 0,
+   "hours": 1.5,
+   "discover_after": 0.25,
+   "scope": [
+    "app/core/models.py"
+   ],
+   "needs": [
+    "app/core/models.py",
+    "app/billing/statement.py",
+    "app/notify/greet.py"
+   ],
+   "split": [
+    {
+     "key": "contract",
+     "paths": [
+      "app/core/models.py"
+     ],
+     "contract": true,
+     "variant": "compat",
+     "hours": 0.5
+    },
+    {
+     "key": "billing",
+     "paths": [
+      "app/billing/statement.py"
+     ],
+     "hours": 0.5
+    },
+    {
+     "key": "notify",
+     "paths": [
+      "app/notify/greet.py"
+     ],
+     "hours": 0.5
+    }
+   ]
+  },
+  {
+   "id": "W2",
+   "dev": "dev-a",
+   "title": "statement header shows the email",
+   "at": 1,
+   "hours": 1,
+   "scope": [
+    "app/billing/statement.py"
+   ]
+  },
+  {
+   "id": "W3",
+   "dev": "dev-b",
+   "title": "add farewell(user)",
+   "at": 1.5,
+   "hours": 1,
+   "scope": [
+    "app/notify/farewell.py"
+   ]
+  },
+  {
+   "id": "W4",
+   "dev": "dev-b",
+   "title": "digest drops empty items",
+   "at": 3,
+   "hours": 0.75,
+   "scope": [
+    "app/notify/digest.py"
+   ]
+  }
+ ],
+ "writes": {
+  "W1": {
+   "app/core/models.py": {
+    "default": "class User:\n    def __init__(self, full_name, email):\n        self.full_name = full_name\n        self.email = email\n",
+    "#compat": "class User:\n    def __init__(self, full_name, email):\n        self.full_name = full_name\n        self.email = email\n\n    @property\n    def name(self):\n        return self.full_name\n"
+   },
+   "app/billing/statement.py": {
+    "default": "def header(user):\n    return f\"Statement for {user.full_name}\"\n",
+    "@W2": "def header(user):\n    return f\"Statement for {user.full_name} <{user.email}>\"\n"
+   },
+   "app/notify/greet.py": "def greet(user):\n    return f\"Hi {user.full_name}\"\n"
+  },
+  "W2": {
+   "app/billing/statement.py": {
+    "default": "def header(user):\n    return f\"Statement for {user.name} <{user.email}>\"\n",
+    "@W1": "def header(user):\n    return f\"Statement for {user.full_name} <{user.email}>\"\n"
+   }
+  },
+  "W3": {
+   "app/notify/farewell.py": {
+    "default": "def farewell(user):\n    return f\"Bye {user.name}\"\n",
+    "@W1": "def farewell(user):\n    return f\"Bye {user.full_name}\"\n"
+   }
+  },
+  "W4": {
+   "app/notify/digest.py": "def digest(items):\n    return \", \".join(i for i in items if i)\n"
+  }
+ },
+ "hidden": {
+  "W1": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_rename(self):\n        from app.core.models import User\n        from app.billing.statement import header\n        from app.notify.greet import greet\n        u = User(full_name=\"Ann\", email=\"a@x\")\n        self.assertEqual(u.full_name, \"Ann\")\n        self.assertTrue(header(u).startswith(\"Statement for Ann\"))\n        self.assertEqual(greet(u), \"Hi Ann\")\n",
+  "W2": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_email(self):\n        from app.core.models import User\n        from app.billing.statement import header\n        self.assertEqual(header(User(\"Ann\", \"a@x\")), \"Statement for Ann <a@x>\")\n",
+  "W3": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_farewell(self):\n        from app.core.models import User\n        from app.notify.farewell import farewell\n        self.assertEqual(farewell(User(\"Ann\", \"a@x\")), \"Bye Ann\")\n",
+  "W4": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_digest(self):\n        from app.notify.digest import digest\n        self.assertEqual(digest([\"a\", \"\", \"b\"]), \"a, b\")\n"
+ }
+}

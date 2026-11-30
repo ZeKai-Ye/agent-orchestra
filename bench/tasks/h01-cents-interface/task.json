@@ -1,0 +1,10 @@
+{
+  "id": "h01-cents-interface",
+  "title": "Move shop prices from float dollars to integer cents",
+  "tier": "hard",
+  "kind": "cross_module",
+  "issue": "Totals in `shop` drift by a cent (`0.1 + 0.2` style errors) because prices are float dollars.\nChange the shared interface to integer cents:\n\n* `shop.catalog.Catalog.add(sku, price)` accepts a price string like `\"19.99\"` or `\"5\"` (as\n  typed by staff) and stores integer cents; `price_of(sku)` returns an `int` in cents. A price\n  with more than two decimals or a negative price raises `ValueError`. Unknown sku -> `KeyError`.\n* `shop.cart.Cart(catalog)`: `add(sku, qty=1)`, `total()` returns int cents.\n  `qty < 1` raises `ValueError`.\n* `shop.invoice.render(cart)` returns lines `\"<sku> x<qty> $<amount>\"` for each sku in the order\n  first added, then `\"TOTAL $<amount>\"`, with amounts formatted as dollars with exactly two\n  decimals (`$0.30`, `$1,234.50` uses a thousands separator).\n\nAll three modules depend on each other's types; no float may be used for money.\n",
+  "scope": [
+    "shop"
+  ]
+}

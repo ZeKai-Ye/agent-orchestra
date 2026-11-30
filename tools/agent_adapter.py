@@ -24,18 +24,27 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Kept in sync with src/orchestra/envscrub.py by hand: this file must not import orchestra.
 SECRET_MARKERS = (
     "TOKEN",
     "SECRET",
     "PASSWORD",
     "PASSWD",
+    "CREDENTIAL",
     "APPROVAL_KEY",
     "PRIVATE_KEY",
+    "API_KEY",
     "AWS_",
+    "AZURE_",
+    "GOOGLE_APPLICATION_CREDENTIALS",
     "GH_",
     "GITHUB_",
-    "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY",
+    "GITLAB_",
+    "ANTHROPIC_",
+    "OPENAI_",
+    "SSH_AUTH_SOCK",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
 )
 
 
@@ -45,7 +54,8 @@ def scrub_env(env: dict[str, str]) -> tuple[dict[str, str], list[str]]:
     kept: dict[str, str] = {}
     removed: list[str] = []
     for key, value in env.items():
-        if any(marker in key.upper() for marker in SECRET_MARKERS):
+        upper = key.upper()
+        if upper.endswith("_KEY") or any(marker in upper for marker in SECRET_MARKERS):
             removed.append(key)
             continue
         kept[key] = value

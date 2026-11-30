@@ -59,9 +59,9 @@ python -m orchestra.cli --repo . report --out reports/2026-11-24-session.md
 
 样本不足时，第 6 节只写一句：**"样本不足，不给结论"**。这是刻意的——在小样本上做归因，比不做归因更糟。
 
-## 5. 为了让报告有话说，新增了三种事件
+## 5. 报告依赖的事件
 
-之前 loop 只把"agent 退出码"和"准入拒绝"打到 stdout，session 一关就没了。现在写进 `events` 表：
+除了 `lease.*`、`gate.*`、`review.applied`、`roadmap.*`，报告还读这三种事件：
 
 | 事件 | 何时 | 关键字段 |
 |---|---|---|
@@ -69,18 +69,15 @@ python -m orchestra.cli --repo . report --out reports/2026-11-24-session.md
 | `admission.refused` | 准入被拒（exit 5） | `reason`（`wip_limit` / `holder_limit` / `budget_exceeded` / `cooldown` / `suspended`）、`detail` |
 | `loop.finished` | supervisor 退出 | `rounds`、`review`、`failed`、`idle`、`stopped_reason` |
 
-旧事件（`lease.*`、`gate.*`、`review.applied`、`roadmap.*`）不变，报告照样读它们，所以**历史数据也进得了报告**——本仓库第一次生成报告就用到了 v0.1 时代的门禁失败记录。
+较早的事件同样能进报告：本仓库第一次生成报告就用到了 v0.1 时代的门禁失败记录。
 
-## 6. 边界（报告不会替你做的事）
+## 6. 边界
 
-- **没有 token / 费用**：预算按"轮"计，不按钱计。想知道一轮多少钱，得自己从 agent CLI 侧统计。
-- **没有 diff**：报告只记路径和统计。判断代码质量仍然要看 worktree。
-- **单机**：只覆盖本机这一份 SQLite。多机协作（`docs/12`）下，各机器各出一份，或由 T0 汇总。
-- **不判断"设计对不对"**：它只说发生了什么、失败集中在哪。要不要改架构，是人（或另一个 agent）的事。
+报告不算 token 或费用（预算按"单位"计）、不含 diff、只覆盖本机这一份 SQLite、不判断设计对不对。见 [00](00-limitations.md) O1、O2、D1。
 
 ## 7. 推荐的工作流
 
-1. 在项目 A 里跑编队：`.\\scripts\\local-fleet.ps1 -Agents 3 -Rounds 3 -Model <模型 id>`（模型必填，见 `docs/14`）。
+1. 在项目 A 里跑编队：`local-fleet.ps1 -Repo <项目 A> -Agents 3 -Rounds 3 -Model <模型 id>`（模型必填，见 [14](14-local-fleet.md)）。
 2. 收工或中途想看时：`python -m orchestra.cli --repo . report --hours 8`。
 3. 提交：`git add reports && git commit -m "log: session <日期>"`。报告是纯文本，diff 友好，也能跨机器看到。
 4. 把那份 Markdown（或路径）交给架构评审的 agent（比如我），说清楚"这是项目 A 的会话报告，请据此更新架构"。评审方拿到的就不是日志噪声，而是一份带计数和缺口的证据。

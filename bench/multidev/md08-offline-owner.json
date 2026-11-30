@@ -1,0 +1,158 @@
+{
+ "id": "md08-offline-owner",
+ "title": "the interface owner is online two hours a day",
+ "domains": {
+  "billing": {
+   "paths": [
+    "app/billing"
+   ],
+   "owners": [
+    "dev-a"
+   ]
+  },
+  "notify": {
+   "paths": [
+    "app/notify"
+   ],
+   "owners": [
+    "dev-b"
+   ]
+  },
+  "core": {
+   "paths": [
+    "app/core"
+   ],
+   "owners": [
+    "dev-c"
+   ]
+  }
+ },
+ "interfaces": [
+  "app/core/util.py"
+ ],
+ "developers": {
+  "dev-a": {
+   "online": [
+    1,
+    9
+   ],
+   "agents": 2
+  },
+  "dev-b": {
+   "online": [
+    9,
+    17
+   ],
+   "agents": 2
+  },
+  "dev-c": {
+   "online": [
+    20,
+    22
+   ],
+   "agents": 2
+  }
+ },
+ "files": {
+  "app/__init__.py": "",
+  "app/billing/__init__.py": "",
+  "app/notify/__init__.py": "",
+  "app/core/__init__.py": "",
+  "tests/__init__.py": "",
+  "app/core/util.py": "def slug(s):\n    return s.lower()\n",
+  "app/notify/digest.py": "from app.core.util import slug\n\n\ndef digest_key(title):\n    return slug(title)\n",
+  "app/billing/report.py": "from app.core.util import slug\n\n\ndef report_name(title):\n    return slug(title) + \".csv\"\n",
+  "app/billing/fees.py": "def fee(cents):\n    return 0\n",
+  "tests/test_util.py": "import unittest\nfrom app.notify.digest import digest_key\n\n\nclass T(unittest.TestCase):\n    def test_key(self):\n        self.assertEqual(digest_key(\"Ab\"), \"ab\")\n"
+ },
+ "items": [
+  {
+   "id": "W1",
+   "dev": "dev-b",
+   "title": "slugs join words with a separator",
+   "at": 0,
+   "hours": 1.5,
+   "discover_after": 0.5,
+   "scope": [
+    "app/notify/digest.py"
+   ],
+   "needs": [
+    "app/notify/digest.py",
+    "app/core/util.py",
+    "app/billing/report.py"
+   ],
+   "split": [
+    {
+     "key": "contract",
+     "paths": [
+      "app/core/util.py"
+     ],
+     "contract": true,
+     "variant": "compat",
+     "hours": 0.5
+    },
+    {
+     "key": "notify",
+     "paths": [
+      "app/notify/digest.py"
+     ],
+     "hours": 0.5
+    },
+    {
+     "key": "billing",
+     "paths": [
+      "app/billing/report.py"
+     ],
+     "hours": 0.5
+    }
+   ]
+  },
+  {
+   "id": "W2",
+   "dev": "dev-a",
+   "title": "report names get a date suffix",
+   "at": 1,
+   "hours": 1,
+   "scope": [
+    "app/billing/report.py"
+   ]
+  },
+  {
+   "id": "W3",
+   "dev": "dev-a",
+   "title": "fee is 1%",
+   "at": 2,
+   "hours": 0.5,
+   "scope": [
+    "app/billing/fees.py"
+   ]
+  }
+ ],
+ "writes": {
+  "W1": {
+   "app/core/util.py": {
+    "default": "def slug(s, sep=\"-\"):\n    return sep.join(s.lower().split())\n",
+    "#compat": "def slug(s, sep=\"-\"):\n    return sep.join(s.lower().split())\n"
+   },
+   "app/notify/digest.py": "from app.core.util import slug\n\n\ndef digest_key(title):\n    return slug(title, sep=\"_\")\n",
+   "app/billing/report.py": {
+    "default": "from app.core.util import slug\n\n\ndef report_name(title):\n    return slug(title, sep=\"-\") + \".csv\"\n",
+    "@W2": "from app.core.util import slug\n\n\ndef report_name(title, day=\"today\"):\n    return slug(title, sep=\"-\") + f\"-{day}.csv\"\n"
+   }
+  },
+  "W2": {
+   "app/billing/report.py": {
+    "default": "from app.core.util import slug\n\n\ndef report_name(title, day=\"today\"):\n    return slug(title) + f\"-{day}.csv\"\n",
+    "@W1": "from app.core.util import slug\n\n\ndef report_name(title, day=\"today\"):\n    return slug(title, sep=\"-\") + f\"-{day}.csv\"\n"
+   }
+  },
+  "W3": {
+   "app/billing/fees.py": "def fee(cents):\n    return cents // 100\n"
+  }
+ },
+ "hidden": {
+  "W1": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_sep(self):\n        from app.notify.digest import digest_key\n        from app.billing.report import report_name\n        self.assertEqual(digest_key(\"A b\"), \"a_b\")\n        self.assertTrue(report_name(\"A b\").startswith(\"a-b\"))\n",
+  "W2": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_day(self):\n        from app.billing.report import report_name\n        self.assertTrue(report_name(\"x\", day=\"d1\").endswith(\"-d1.csv\"))\n",
+  "W3": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_fee(self):\n        from app.billing.fees import fee\n        self.assertEqual(fee(500), 5)\n"
+ }
+}

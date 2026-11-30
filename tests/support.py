@@ -25,6 +25,9 @@ def cli(repo, *args, now: int | None = NOW, expect: int | None = None, env_extra
     env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
     if now is not None:
         env["ORCHESTRA_NOW"] = str(now)
+    # The approval key lives outside the repository (review finding 3); keep each test's
+    # key next to, not inside, its throwaway repo instead of in the real home directory.
+    env.setdefault("ORCHESTRA_APPROVAL_KEY_FILE", str(Path(repo).resolve().parent / "keys" / "approval.key"))
     if env_extra:
         env.update(env_extra)
     proc = subprocess.run(

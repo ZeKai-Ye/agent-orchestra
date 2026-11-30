@@ -1,0 +1,10 @@
+{
+  "id": "e01-slugify-accents",
+  "title": "slugify() mangles accented and punctuated titles",
+  "tier": "easy",
+  "kind": "patch",
+  "issue": "`textkit.slug.slugify(\"Café au lait\")` returns `\"caf-au-lait\"`; expected `\"cafe-au-lait\"`.\nAccented letters should be folded to their ASCII base letter, runs of any non-alphanumeric\ncharacters become a single `-`, and the result never starts or ends with `-`.\nA title with nothing usable in it (e.g. `\"!!!\"`) gives `\"\"`.\n",
+  "scope": [
+    "textkit"
+  ]
+}

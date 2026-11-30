@@ -15,23 +15,12 @@ import subprocess
 import threading
 from pathlib import Path
 
+from .fslock import advisory_lock
+from .envscrub import SECRET_MARKERS, scrub_env  # noqa: F401 - re-exported for older callers
 from .gates import GateError, git, resolve_base
 from .ledger import LedgerError, StateError
 from .policy import AdmissionError
-
-SECRET_MARKERS = (
-    "TOKEN",
-    "SECRET",
-    "PASSWORD",
-    "PASSWD",
-    "APPROVAL_KEY",
-    "PRIVATE_KEY",
-    "AWS_",
-    "GH_",
-    "GITHUB_",
-    "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY",
-)
+from .usage import USAGE_ENV, read_usage
 
 COOLDOWN_REASONS = ("out_of_time", "other")
 WIP_STATES = ("claimed", "in_progress", "review")
@@ -44,20 +33,6 @@ def split_command(text: str) -> list[str]:
         parts = shlex.split(text, posix=False)
         return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
     return shlex.split(text)
-
-def scrub_env(env: dict | None = None) -> tuple[dict, list[str]]:
-    """Never hand credentials to a worker (docs/09 section 6)."""
-
-    source = dict(os.environ if env is None else env)
-    kept: dict[str, str] = {}
-    removed: list[str] = []
-    for key, value in source.items():
-        if any(marker in key.upper() for marker in SECRET_MARKERS):
-            removed.append(key)
-            continue
-        kept[key] = value
-    return kept, sorted(removed)
-
 
 def metrics_snapshot(ctx) -> dict:
     """One snapshot of the coordination state; used by `status` and the loop."""
@@ -97,10 +72,26 @@ def append_snapshot(ctx, snapshot: dict, target: Path | None = None) -> Path:
     return path
 
 
+ADMISSION_LOCK = Path(".orchestra") / "locks" / "admission.lock"
+
+
 def claim_task(ctx, task: dict, holder: str, *, mode: str = "write", ttl: int | None = None,
                token: str | None = None, cost: float | None = None) -> dict:
-    """Admission control, lease, budget, transition. Refusals leave no side effects."""
+    """Admission control, lease, budget, transition. Refusals leave no side effects.
 
+    The WIP count is read from the task files, so "count, then claim" must be one critical
+    section: without it N fleet workers could all see WIP = limit-1 and all get in. The
+    admission lock serialises claims on this machine (same single-host scope as ADR 0004);
+    the task is re-read inside it because another worker may have claimed it meanwhile.
+    """
+
+    with advisory_lock(ctx.repo / ADMISSION_LOCK, timeout=60.0):
+        current = ctx.ledger.load(task["id"])
+        return _claim_task_locked(ctx, current, holder, mode=mode, ttl=ttl, token=token, cost=cost)
+
+
+def _claim_task_locked(ctx, task: dict, holder: str, *, mode: str, ttl: int | None,
+                       token: str | None, cost: float | None) -> dict:
     if task["state"] == "suspended":
         info = ctx.ledger.suspension(task) or {}
         raise AdmissionError(
@@ -170,15 +161,19 @@ def claim_task(ctx, task: dict, holder: str, *, mode: str = "write", ttl: int | 
     return {"task": task["id"], "lease": lease, "cost": charge, "budget_charged": charged, "duplicates": duplicates}
 
 
-def reset_worktree(worktree: Path) -> None:
+def reset_worktree(worktree: Path, base: str | None = None) -> None:
     """Discard whatever a previous attempt left behind.
 
     A failed round must not poison the next one: the loop reuses the same worktree, so
-    leftovers from an out-of-lease attempt would fail the scope gate forever. One round
-    starts from the committed state, always.
+    leftovers from an out-of-lease attempt would fail the scope gate forever.
+
+    With ``base`` the task branch is moved to the current tip of ``base``: this also drops
+    commits a failed attempt made (``reset --hard HEAD`` kept them, so a committed scope
+    violation survived every reset) and rebases the next round onto today's main instead
+    of the main of the day the worktree was first created.
     """
 
-    git(worktree, "reset", "--hard", "HEAD")
+    git(worktree, "reset", "--hard", base or "HEAD")
     git(worktree, "clean", "-fdq")
 
 
@@ -216,10 +211,25 @@ def create_worktree(ctx, task: dict) -> dict:
     return {"worktree": str(worktree), "branch": branch, "brief": str(brief_path)}
 
 
-def run_agent(command: list[str], *, worktree: Path, timeout: float, env_extra: dict | None = None) -> dict:
+def run_agent(
+    command: list[str],
+    *,
+    worktree: Path,
+    timeout: float,
+    env_extra: dict | None = None,
+    usage_file: Path | None = None,
+) -> dict:
+    """Run one agent process. With ``usage_file`` the agent may report tokens there (usage.py)."""
+
     env, removed = scrub_env()
     if env_extra:
         env.update(env_extra)
+    if usage_file is not None:
+        usage_file = Path(usage_file)
+        usage_file.parent.mkdir(parents=True, exist_ok=True)
+        if usage_file.exists():
+            usage_file.unlink()
+        env[USAGE_ENV] = str(usage_file)
     try:
         proc = subprocess.run(
             command,
@@ -232,7 +242,14 @@ def run_agent(command: list[str], *, worktree: Path, timeout: float, env_extra: 
             errors="replace",
         )
     except subprocess.TimeoutExpired:
-        return {"exit": None, "timed_out": True, "removed_env": removed, "stdout": "", "stderr": ""}
+        return {
+            "exit": None,
+            "timed_out": True,
+            "removed_env": removed,
+            "stdout": "",
+            "stderr": "",
+            "usage": read_usage(usage_file),
+        }
     except OSError as exc:
         raise GateError(f"could not start the agent: {exc}") from exc
     return {
@@ -241,6 +258,7 @@ def run_agent(command: list[str], *, worktree: Path, timeout: float, env_extra: 
         "removed_env": removed,
         "stdout": (proc.stdout or "")[-2000:],
         "stderr": (proc.stderr or "")[-2000:],
+        "usage": read_usage(usage_file),
     }
 
 

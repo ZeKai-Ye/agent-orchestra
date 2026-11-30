@@ -146,6 +146,33 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 3, proc.stderr)
         self.assertIn("still claimed", proc.stderr)
 
+    # -- v0.7.0: every reader verifies, and release proves key possession ----------
+    def test_non_holder_cannot_release_with_a_borrowed_handle_name(self):
+        self.claim(self.alice, "alice", self.alice_key, expect=0)
+        proc = cli(self.bob, "release", "--task", self.task["id"], "--handle", "alice",
+                   "--sign-key", str(self.bob_key))
+        self.assertNotEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.refs(), [f"refs/claims/{self.task['id']}"])
+
+    def test_holder_releases_with_its_key(self):
+        self.claim(self.alice, "alice", self.alice_key, expect=0)
+        cli(self.alice, "release", "--task", self.task["id"], "--handle", "alice",
+            "--sign-key", str(self.alice_key), expect=0)
+        self.assertEqual(self.refs(), [])
+
+    def test_hand_pushed_claim_is_not_honoured(self):
+        # bob writes a claim "for alice" with plain git: unsigned, so reap removes it.
+        cli(self.bob, "claim", "--task", self.task["id"], "--handle", "alice", "--allow-unsigned", expect=0)
+        reaped = json.loads(cli(self.alice, "reap", "--json", expect=0).stdout)["reaped"]
+        self.assertEqual([item["reason"] for item in reaped], ["unsigned"])
+        self.claim(self.alice, "alice", self.alice_key, expect=0)
+
+    def test_signed_by_the_wrong_handle_is_not_honoured(self):
+        # bob signs with his key but writes alice's name into the claim
+        cli(self.bob, "claim", "--task", self.task["id"], "--handle", "alice",
+            "--sign-key", str(self.bob_key))
+        self.assertEqual(self.refs(), [], "the claim is verified before it is pushed")
+
 
 if __name__ == "__main__":
     unittest.main()

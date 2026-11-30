@@ -10,10 +10,11 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .gates import run_gate
+from .gates import resolve_base, run_gate
 from .leases import LeaseConflict
 from .ledger import LedgerError
 from .policy import AdmissionError
+from .usage import combine as combine_usage, compact as compact_usage
 from .runner import (
     LeaseHeartbeat,
     append_snapshot,
@@ -72,6 +73,7 @@ def run_loop(
         "reaped": [],
         "lease_lost": 0,
     }
+    round_usage: list[dict] = []
     rounds_done = 0
     idle_iterations = 0
     idle_cap = max(1, max_rounds * 3)
@@ -147,7 +149,7 @@ def run_loop(
         record["lease"] = claim["lease"]["group"]
         ctx.ledger.transition(task["id"], "in_progress", actor=holder, note="agent started")
         prepared = create_worktree(ctx, task)
-        reset_worktree(Path(prepared["worktree"]))
+        reset_worktree(Path(prepared["worktree"]), resolve_base(ctx.repo))
         record["worktree"] = prepared["worktree"]
 
         if agent_command is None:
@@ -166,7 +168,14 @@ def run_loop(
         ttl = ctx.config.lease_ttl("write") if ctx.config else 1800
         interval = heartbeat if heartbeat > 0 else max(1.0, min(60.0, ttl / 3.0))
         monitor = LeaseHeartbeat(ctx, claim["lease"]["group"], holder, interval).start()
-        run = run_agent(argv, worktree=Path(prepared["worktree"]), timeout=timeout, env_extra=env_extra)
+        usage_file = ctx.repo / ".orchestra" / "usage" / f"{task['id']}-{int(time.time() * 1000)}.jsonl"
+        run = run_agent(
+            argv,
+            worktree=Path(prepared["worktree"]),
+            timeout=timeout,
+            env_extra=env_extra,
+            usage_file=usage_file,
+        )
         ctx.store.event(
             "agent.finished",
             task_id=task["id"],
@@ -174,8 +183,12 @@ def run_loop(
             exit=run["exit"],
             timed_out=run["timed_out"],
             seconds=round(time.monotonic() - started, 2),
+            usage=compact_usage(run["usage"]),
         )
         record["agent_exit"] = run["exit"]
+        record["agent_seconds"] = round(time.monotonic() - started, 2)
+        record["usage"] = run["usage"]
+        round_usage.append(run["usage"])
         if monitor.lost:
             monitor.stop()
             _abandon_lost_lease(ctx, task, prepared, record, summary, holder, started, log)
@@ -184,7 +197,7 @@ def run_loop(
         if run["timed_out"] or run["exit"] != 0:
             reason = "out_of_time" if run["timed_out"] else "other"
             state = return_task(ctx, task["id"], holder, reason, note=f"agent exit {run['exit']}")
-            reset_worktree(Path(prepared["worktree"]))
+            reset_worktree(Path(prepared["worktree"]), resolve_base(ctx.repo))
             record["outcome"] = "returned"
             record["returned_reason"] = reason
             record["state"] = state["state"]
@@ -222,7 +235,7 @@ def run_loop(
         else:
             reason = "scope_violation" if "scope" in failed else "gate_failed"
             state = return_task(ctx, task["id"], holder, reason, note="failed: " + ", ".join(failed))
-            reset_worktree(Path(prepared["worktree"]))
+            reset_worktree(Path(prepared["worktree"]), resolve_base(ctx.repo))
             record["outcome"] = "returned"
             record["returned_reason"] = reason
             record["state"] = state["state"]
@@ -235,6 +248,8 @@ def run_loop(
         append_snapshot(ctx, metrics_snapshot(ctx))
 
     summary["rounds_done"] = rounds_done
+    summary["agent_runs"] = len(round_usage)
+    summary["usage"] = combine_usage(round_usage)
     summary["stopped"] = summary["stopped_reason"] is not None
     ctx.store.event(
         "loop.finished",
@@ -244,6 +259,7 @@ def run_loop(
         failed=summary["failed"],
         idle=summary["idle"],
         stopped_reason=summary["stopped_reason"],
+        usage=compact_usage(summary["usage"]),
     )
     return summary
 
@@ -257,7 +273,7 @@ def _abandon_lost_lease(ctx, task, prepared, record, summary, holder, started, l
         actor=holder,
         worktree=str(prepared["worktree"]),
     )
-    reset_worktree(Path(prepared["worktree"]))
+    reset_worktree(Path(prepared["worktree"]), resolve_base(ctx.repo))
     record["outcome"] = "lease_lost"
     record["state"] = ctx.ledger.load(task["id"]).get("state")
     record["seconds"] = round(time.monotonic() - started, 2)

@@ -1,0 +1,182 @@
+{
+ "id": "md05-events",
+ "title": "events become objects",
+ "domains": {
+  "billing": {
+   "paths": [
+    "app/billing"
+   ],
+   "owners": [
+    "dev-a"
+   ]
+  },
+  "notify": {
+   "paths": [
+    "app/notify"
+   ],
+   "owners": [
+    "dev-b"
+   ]
+  },
+  "core": {
+   "paths": [
+    "app/core"
+   ],
+   "owners": [
+    "dev-c"
+   ]
+  }
+ },
+ "interfaces": [
+  "app/core/events.py"
+ ],
+ "developers": {
+  "dev-a": {
+   "online": [
+    1,
+    9
+   ],
+   "agents": 2
+  },
+  "dev-b": {
+   "online": [
+    9,
+    17
+   ],
+   "agents": 2
+  },
+  "dev-c": {
+   "online": [
+    15,
+    23
+   ],
+   "agents": 2
+  }
+ },
+ "files": {
+  "app/__init__.py": "",
+  "app/billing/__init__.py": "",
+  "app/notify/__init__.py": "",
+  "app/core/__init__.py": "",
+  "tests/__init__.py": "",
+  "app/core/events.py": "def emit(name, payload):\n    return {\"name\": name, **payload}\n",
+  "app/billing/hooks.py": "from app.core.events import emit\n\n\ndef paid(order_id):\n    return emit(\"paid\", {\"order\": order_id})\n",
+  "app/notify/hooks.py": "from app.core.events import emit\n\n\ndef sent(msg_id):\n    return emit(\"sent\", {\"msg\": msg_id})\n",
+  "app/notify/retry.py": "def attempts():\n    return 1\n",
+  "tests/test_billing_events.py": "import unittest\nfrom app.billing.hooks import paid\n\n\nclass T(unittest.TestCase):\n    def test_paid(self):\n        self.assertEqual(paid(1)[\"order\"], 1)\n",
+  "tests/test_notify_events.py": "import unittest\nfrom app.notify.hooks import sent\n\n\nclass T(unittest.TestCase):\n    def test_sent(self):\n        self.assertEqual(sent(2)[\"msg\"], 2)\n"
+ },
+ "items": [
+  {
+   "id": "W1",
+   "dev": "dev-c",
+   "title": "events are Event objects",
+   "at": 0,
+   "hours": 2,
+   "discover_after": 0.25,
+   "scope": [
+    "app/core/events.py"
+   ],
+   "needs": [
+    "app/core/events.py",
+    "app/billing/hooks.py",
+    "app/notify/hooks.py",
+    "tests/test_billing_events.py",
+    "tests/test_notify_events.py"
+   ],
+   "followups": [
+    {
+     "after": "W2",
+     "paths": [
+      "app/billing/refund.py",
+      "tests/test_refund.py"
+     ]
+    }
+   ],
+   "split": [
+    {
+     "key": "contract",
+     "paths": [
+      "app/core/events.py"
+     ],
+     "contract": true,
+     "variant": "compat",
+     "hours": 0.75
+    },
+    {
+     "key": "billing",
+     "paths": [
+      "app/billing/hooks.py",
+      "tests/test_billing_events.py"
+     ],
+     "hours": 0.5
+    },
+    {
+     "key": "notify",
+     "paths": [
+      "app/notify/hooks.py",
+      "tests/test_notify_events.py"
+     ],
+     "hours": 0.75
+    }
+   ]
+  },
+  {
+   "id": "W2",
+   "dev": "dev-a",
+   "title": "refund hook",
+   "at": 0.5,
+   "hours": 1,
+   "scope": [
+    "app/billing/refund.py",
+    "tests/test_refund.py"
+   ]
+  },
+  {
+   "id": "W3",
+   "dev": "dev-b",
+   "title": "notify retries three times",
+   "at": 2,
+   "hours": 0.5,
+   "scope": [
+    "app/notify/retry.py"
+   ]
+  }
+ ],
+ "writes": {
+  "W1": {
+   "app/core/events.py": {
+    "default": "from dataclasses import dataclass, field\n\n\n@dataclass\nclass Event:\n    name: str\n    data: dict = field(default_factory=dict)\n\n\ndef emit(name, **data):\n    return Event(name, data)\n",
+    "#compat": "from dataclasses import dataclass, field\n\n\n@dataclass\nclass Event:\n    name: str\n    data: dict = field(default_factory=dict)\n\n\ndef emit(name, payload=None, **data):\n    if payload is not None:\n        return {\"name\": name, **payload}\n    return Event(name, data)\n"
+   },
+   "app/billing/hooks.py": "from app.core.events import emit\n\n\ndef paid(order_id):\n    return emit(\"paid\", order=order_id)\n",
+   "app/notify/hooks.py": "from app.core.events import emit\n\n\ndef sent(msg_id):\n    return emit(\"sent\", msg=msg_id)\n",
+   "tests/test_billing_events.py": "import unittest\nfrom app.billing.hooks import paid\n\n\nclass T(unittest.TestCase):\n    def test_paid(self):\n        self.assertEqual(paid(1).data[\"order\"], 1)\n",
+   "app/billing/refund.py": {
+    "@W2": "from app.core.events import emit\n\n\ndef refunded(order_id):\n    return emit(\"refunded\", order=order_id)\n"
+   },
+   "tests/test_refund.py": {
+    "@W2": "import unittest\nfrom app.billing.refund import refunded\n\n\nclass T(unittest.TestCase):\n    def test_refund(self):\n        self.assertEqual(refunded(3).data[\"order\"], 3)\n"
+   },
+   "tests/test_notify_events.py": "import unittest\nfrom app.notify.hooks import sent\n\n\nclass T(unittest.TestCase):\n    def test_sent(self):\n        self.assertEqual(sent(2).data[\"msg\"], 2)\n"
+  },
+  "W2": {
+   "app/billing/refund.py": {
+    "default": "from app.core.events import emit\n\n\ndef refunded(order_id):\n    return emit(\"refunded\", {\"order\": order_id})\n",
+    "@W1": "from app.core.events import emit\n\n\ndef refunded(order_id):\n    return emit(\"refunded\", order=order_id)\n"
+   },
+   "tests/test_refund.py": {
+    "default": "import unittest\nfrom app.billing.refund import refunded\n\n\nclass T(unittest.TestCase):\n    def test_refund(self):\n        self.assertEqual(refunded(3)[\"order\"], 3)\n",
+    "@W1": "import unittest\nfrom app.billing.refund import refunded\n\n\nclass T(unittest.TestCase):\n    def test_refund(self):\n        self.assertEqual(refunded(3).data[\"order\"], 3)\n"
+   }
+  },
+  "W3": {
+   "app/notify/retry.py": "def attempts():\n    return 3\n"
+  }
+ },
+ "hidden": {
+  "W1": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_events(self):\n        from app.billing.hooks import paid\n        from app.notify.hooks import sent\n        self.assertEqual(paid(1).name, \"paid\")\n        self.assertEqual(paid(1).data, {\"order\": 1})\n        self.assertEqual(sent(2).data, {\"msg\": 2})\n",
+  "W2": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_refund(self):\n        from app.billing.refund import refunded\n        self.assertEqual(refunded(3).name, \"refunded\")\n        self.assertEqual(refunded(3).data, {\"order\": 3})\n",
+  "W3": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_retry(self):\n        from app.notify.retry import attempts\n        self.assertEqual(attempts(), 3)\n"
+ }
+}

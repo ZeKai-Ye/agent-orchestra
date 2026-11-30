@@ -1,0 +1,10 @@
+{
+  "id": "e02-parse-duration",
+  "title": "parse_duration() only understands hours+minutes",
+  "tier": "easy",
+  "kind": "patch",
+  "issue": "`timeparse.parse_duration(\"45m\")` raises, and `\"90s\"` is not supported at all.\nAccept any combination of `<n>h`, `<n>m`, `<n>s` in that order (each optional, at least one\npresent, e.g. `\"2h\"`, `\"1h2m3s\"`, `\"90s\"`) and return total seconds as an int.\nAnything else (empty string, `\"5x\"`, `\"m\"`, `\"1m2h\"`) raises `ValueError`.\n",
+  "scope": [
+    "timeparse"
+  ]
+}

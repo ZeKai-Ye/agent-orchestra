@@ -128,18 +128,27 @@ class LeaseManager:
     # -- lifecycle ---------------------------------------------------------
     def renew(self, group: str, ttl: int | None = None, holder: str | None = None) -> dict:
         with self.store.immediate() as conn:
+            now = self.clock.now()
             rows = conn.execute(
                 "SELECT * FROM leases WHERE group_id = ? AND state = 'active'", (group,)
             ).fetchall()
             if not rows:
                 raise LeaseError(f"no active lease group {group}")
+            if any(row["expires_at"] <= now for row in rows):
+                # acquire() ignores expired rows, so the paths may already belong to someone
+                # else. Renewing would resurrect a second live write lease (invariant 1).
+                raise LeaseError(
+                    f"lease group {group} expired at {int(rows[0]['expires_at'])}; it cannot be renewed"
+                )
             if holder and rows[0]["holder"] != holder:
                 raise LeaseError(f"lease {group} is held by {rows[0]['holder']}, not {holder}")
             wanted = int(ttl or (rows[0]["expires_at"] - rows[0]["created_at"]))
             if self.config and wanted > self.config.max_ttl():
                 raise LeaseError(f"ttl {wanted}s exceeds max_ttl")
-            expires_at = self.clock.now() + wanted
-            conn.execute("UPDATE leases SET expires_at = ? WHERE group_id = ?", (expires_at, group))
+            expires_at = now + wanted
+            conn.execute(
+                "UPDATE leases SET expires_at = ? WHERE group_id = ? AND state = 'active'", (expires_at, group)
+            )
             self.store.event(
                 "lease.renewed",
                 conn=conn,

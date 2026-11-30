@@ -1,0 +1,10 @@
+{
+  "id": "m03-merge-intervals",
+  "title": "merge() leaves touching and unsorted intervals apart",
+  "tier": "medium",
+  "kind": "patch",
+  "issue": "`spans.merge([(1, 3), (2, 4)])` works, but `merge([(1, 2), (2, 3)])` keeps two intervals\n(touching closed intervals must merge) and `merge([(5, 6), (1, 2)])` assumes sorted input and\nloses data. Return the merged intervals sorted by start, as a new list of tuples, without\nmutating the input. An interval with start > end raises `ValueError`.\n",
+  "scope": [
+    "spans"
+  ]
+}

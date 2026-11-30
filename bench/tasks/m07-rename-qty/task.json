@@ -1,0 +1,10 @@
+{
+  "id": "m07-rename-qty",
+  "title": "Rename Item.qty to quantity across the inventory package",
+  "tier": "medium",
+  "kind": "cross_module",
+  "issue": "The field `qty` on `inventory.models.Item` is being renamed to `quantity` everywhere:\n\n* `Item(sku, name, quantity, unit_price)`; the attribute is `item.quantity`. Keep a read-only\n  `qty` property for one release so third-party code keeps working.\n* `inventory.storage.dumps/loads` must write the JSON key `\"quantity\"`. Files written by the\n  previous release (key `\"qty\"`) must still load.\n* `inventory.report.stock_value(items)` and `low_stock(items, threshold)` keep their behaviour.\n\nThe three modules share this interface; change them together.\n",
+  "scope": [
+    "inventory"
+  ]
+}
