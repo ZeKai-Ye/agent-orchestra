@@ -6,11 +6,12 @@ it is "a machine can tell whether it works".
 ## Before you start
 
 ```powershell
-powershell -File .\scripts\verify.ps1     # 37 tests + a real gate demo; must be green
+powershell -File .\scripts\verify.ps1     # full test suite + a real gate demo; must be green
 ```
 
-Read `docs/07-implementation-log.md` section 3 first. It lists seven approaches that were tried and
-reverted; re-proposing one of them requires new evidence, not new enthusiasm.
+Read `docs/00-limitations.md` and `docs/07-implementation-log.md` section 3 first. The first lists what
+the project cannot do; the second lists approaches that were tried and reverted. Re-proposing one of
+them requires new evidence, not new enthusiasm.
 
 ## Rules that are enforced, not suggested
 
@@ -19,7 +20,7 @@ reverted; re-proposing one of them requires new evidence, not new enthusiasm.
 3. **Time is injected** (`FakeClock` / `ORCHESTRA_NOW`). No `sleep` in tests.
 4. **Git is real in tests**: temporary repositories, never a mocked `git`.
 5. **Concurrency needs a real multi-process test.** Threads prove nothing about SQLite.
-6. **Behaviour change requires a `docs/07` update in the same commit.**
+6. **Behaviour change requires a `docs/07` update in the same commit** (and `docs/00` if a limitation changes).
 7. **Frozen decisions change only through a new ADR** in `adr/`, with a falsification condition.
 
 ## Commit messages
@@ -45,6 +46,7 @@ A PR is acceptable when it contains:
 - the failing test (or the new test) **before** the fix in the same diff, when fixing a bug;
 - a one-line statement of the invariant it protects;
 - `docs/07` updated (what was implemented / tried / abandoned);
+- `docs/00` updated if the change adds or removes a limitation;
 - if it touches leases, gates, tokens or schema: a link to the relevant ADR, new or existing.
 
 A PR that only changes prose is fine; a PR that only changes code is not.

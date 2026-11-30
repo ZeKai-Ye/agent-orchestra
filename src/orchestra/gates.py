@@ -14,6 +14,7 @@ from pathlib import Path
 from .ledger import TaskLedger, StateError
 from .paths import is_within, normalize
 from .policy import ApprovalError, classify, verify
+from .envscrub import scrub_env
 from .policy import ApprovalError, classify, read_key, verify
 from .roadmap import parse_proposals, parse_verdict
 IGNORED_PREFIXES = ("ledger/", ".orchestra/", "")
@@ -50,6 +51,20 @@ def resolve_base(repo: Path, base: str | None = None) -> str:
         if _git(repo, "rev-parse", "--verify", "--quiet", candidate)[0] == 0:
             return candidate
     return "HEAD"
+
+
+def merge_base(repo: Path, base: str) -> str:
+    """The commit this branch forked from ``base``.
+
+    Diffing against the tip of ``base`` would attribute every commit that landed on
+    ``base`` after the fork to this task: the scope gate would then reject work that is
+    entirely inside the lease, and the risk digest would change whenever main moves.
+    Falls back to ``base`` itself when there is no common ancestor (or no HEAD yet).
+    """
+
+    code, out = _git(repo, "merge-base", base, "HEAD")
+    sha = out.strip() if code == 0 else ""
+    return sha or base
 
 
 def _ignored(path: str) -> bool:
@@ -177,12 +192,20 @@ def run_gate(
             step("deliverable", False, f"critic deliverable missing or invalid: {exc}")
 
     used, cap = task["attempt"]["used"], task["attempt"]["max"]
-    step("attempt-budget", used < cap, f"attempts {used}/{cap} (exhausted -> escalate, do not retry)")
+    step(
+        "attempt-budget",
+        used < cap,
+        f"attempts {used}/{cap}" if used < cap else f"attempts {used}/{cap}: exhausted -> escalate, do not retry",
+    )
 
     base_ref = resolve_base(work, base)
-    changes = changed_files(work, base_ref) if _git(work, "rev-parse", "--verify", "--quiet", base_ref)[0] == 0 else []
-    body = diff_text(work, base_ref) if changes else ""
-    step("diff", bool(changes), f"{len(changes)} changed path(s) against {base_ref}")
+    if _git(work, "rev-parse", "--verify", "--quiet", base_ref)[0] == 0:
+        fork = merge_base(work, base_ref)
+        changes = changed_files(work, fork)
+    else:
+        fork, changes = base_ref, []
+    body = diff_text(work, fork) if changes else ""
+    step("diff", bool(changes), f"{len(changes)} changed path(s) against {base_ref} (fork point {fork[:12]})")
 
     evidence_rel = normalize(f"notes/{task_id}.md")
     outside = [
@@ -197,7 +220,7 @@ def run_gate(
         outside=outside[:32],
     )
 
-    risk = classify(changes, body, config.risk_rules(), protected=config.protected_patterns())
+    risk = classify(changes, body, config.risk_rules(), protected=config.protected_patterns(), critical=config.critical_patterns())
     ledger.update(task_id, lambda current: current.__setitem__("risk", risk.as_dict()))
     approval = None
     if risk.cls == "T2":
@@ -221,10 +244,12 @@ def run_gate(
     else:
         step("risk", True, f"{risk.cls} ({', '.join(risk.signals) or 'no signals'})", risk=risk.as_dict())
 
+    gate_env, _removed = scrub_env()
     for command in config.gate_commands(stage):
         proc = subprocess.run(
             command,
             cwd=str(work),
+            env=gate_env,
             shell=True,
             capture_output=True,
             text=True,
@@ -282,6 +307,7 @@ def run_gate(
                 proc = subprocess.run(
                     command,
                     cwd=str(work),
+                    env=gate_env,
                     shell=True,
                     capture_output=True,
                     text=True,

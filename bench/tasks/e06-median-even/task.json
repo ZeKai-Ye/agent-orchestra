@@ -1,0 +1,10 @@
+{
+  "id": "e06-median-even",
+  "title": "median() is wrong for unsorted and even-length input",
+  "tier": "easy",
+  "kind": "patch",
+  "issue": "`stats.median([3, 1, 2])` returns 1 and `stats.median([1, 2, 3, 4])` returns 3.\nThe median must sort its input (without mutating the caller's list) and, for an even number of\nvalues, return the mean of the two middle values. An empty input raises `ValueError`.\n",
+  "scope": [
+    "stats"
+  ]
+}

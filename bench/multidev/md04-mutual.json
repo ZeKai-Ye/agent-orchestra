@@ -1,0 +1,173 @@
+{
+ "id": "md04-mutual",
+ "title": "two cross-domain items into each other's domains",
+ "domains": {
+  "billing": {
+   "paths": [
+    "app/billing"
+   ],
+   "owners": [
+    "dev-a"
+   ]
+  },
+  "notify": {
+   "paths": [
+    "app/notify"
+   ],
+   "owners": [
+    "dev-b"
+   ]
+  },
+  "core": {
+   "paths": [
+    "app/core"
+   ],
+   "owners": [
+    "dev-c"
+   ]
+  }
+ },
+ "interfaces": [],
+ "developers": {
+  "dev-a": {
+   "online": [
+    1,
+    9
+   ],
+   "agents": 2
+  },
+  "dev-b": {
+   "online": [
+    9,
+    17
+   ],
+   "agents": 2
+  },
+  "dev-c": {
+   "online": [
+    15,
+    23
+   ],
+   "agents": 2
+  }
+ },
+ "files": {
+  "app/__init__.py": "",
+  "app/billing/__init__.py": "",
+  "app/notify/__init__.py": "",
+  "app/core/__init__.py": "",
+  "tests/__init__.py": "",
+  "app/billing/prices.py": "def price_line(cents):\n    return str(cents)\n",
+  "app/billing/labels.py": "LABELS = {\"card\": \"Card\"}\n",
+  "app/billing/refunds.py": "def refund(cents):\n    return cents\n",
+  "app/notify/templates.py": "TEMPLATES = {\"hello\": \"Hello {name}\"}\n",
+  "app/notify/channels.py": "def channel_name(kind):\n    return kind\n",
+  "app/notify/quiet.py": "def is_quiet(hour):\n    return False\n"
+ },
+ "items": [
+  {
+   "id": "W1",
+   "dev": "dev-a",
+   "title": "price lines use a notify template",
+   "at": 0,
+   "hours": 1.5,
+   "discover_after": 0.5,
+   "scope": [
+    "app/billing/prices.py"
+   ],
+   "needs": [
+    "app/billing/prices.py",
+    "app/notify/templates.py"
+   ],
+   "split": [
+    {
+     "key": "notify",
+     "paths": [
+      "app/notify/templates.py"
+     ],
+     "hours": 0.5
+    },
+    {
+     "key": "billing",
+     "paths": [
+      "app/billing/prices.py"
+     ],
+     "hours": 1
+    }
+   ]
+  },
+  {
+   "id": "W2",
+   "dev": "dev-b",
+   "title": "channel names use billing labels",
+   "at": 0.5,
+   "hours": 1.5,
+   "discover_after": 0.5,
+   "scope": [
+    "app/notify/channels.py"
+   ],
+   "needs": [
+    "app/notify/channels.py",
+    "app/billing/labels.py"
+   ],
+   "split": [
+    {
+     "key": "billing",
+     "paths": [
+      "app/billing/labels.py"
+     ],
+     "hours": 0.5
+    },
+    {
+     "key": "notify",
+     "paths": [
+      "app/notify/channels.py"
+     ],
+     "hours": 1
+    }
+   ]
+  },
+  {
+   "id": "W3",
+   "dev": "dev-a",
+   "title": "refunds are never negative",
+   "at": 2,
+   "hours": 0.75,
+   "scope": [
+    "app/billing/refunds.py"
+   ]
+  },
+  {
+   "id": "W4",
+   "dev": "dev-b",
+   "title": "quiet hours 22-7",
+   "at": 2.5,
+   "hours": 0.75,
+   "scope": [
+    "app/notify/quiet.py"
+   ]
+  }
+ ],
+ "writes": {
+  "W1": {
+   "app/notify/templates.py": "TEMPLATES = {\"hello\": \"Hello {name}\", \"price\": \"{cents} cents\"}\n",
+   "app/billing/prices.py": "from app.notify.templates import TEMPLATES\n\n\ndef price_line(cents):\n    return TEMPLATES[\"price\"].format(cents=cents)\n"
+  },
+  "W2": {
+   "app/billing/labels.py": "LABELS = {\"card\": \"Card\", \"sms\": \"Text message\"}\n",
+   "app/notify/channels.py": "from app.billing.labels import LABELS\n\n\ndef channel_name(kind):\n    return LABELS.get(kind, kind)\n"
+  },
+  "W3": {
+   "app/billing/refunds.py": "def refund(cents):\n    return max(0, cents)\n"
+  },
+  "W4": {
+   "app/notify/quiet.py": "def is_quiet(hour):\n    return hour >= 22 or hour < 7\n"
+  }
+ },
+ "hidden": {
+  "W1": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_price(self):\n        from app.billing.prices import price_line\n        self.assertEqual(price_line(5), \"5 cents\")\n",
+  "W2": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_channel(self):\n        from app.notify.channels import channel_name\n        self.assertEqual(channel_name(\"sms\"), \"Text message\")\n",
+  "W3": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_refund(self):\n        from app.billing.refunds import refund\n        self.assertEqual(refund(-3), 0)\n",
+  "W4": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_quiet(self):\n        from app.notify.quiet import is_quiet\n        self.assertTrue(is_quiet(23))\n        self.assertFalse(is_quiet(12))\n"
+ }
+}

@@ -1,0 +1,33 @@
+{
+  "_doc": [
+    "One configuration = one way of running the same agent on the same tasks.",
+    "Change ONE thing per configuration, so a difference in the result has one cause.",
+    "Fields: mode (single|loop), max_rounds (loop only), critic (true: run the agent again with --critic",
+    "after a delivered attempt and record its veto), critic_cmd (explicit critic command), agent_cmd",
+    "(overrides --agent-cmd), agent_env (extra env, e.g. a feature flag read by the adapter),",
+    "orchestra (TOML overrides for the fixture's config/orchestra.toml), default (false: only run",
+    "when named with --config). See docs/16-bench.md."
+  ],
+  "baseline": {
+    "mode": "single",
+    "description": "one agent call, no gate, no retry"
+  },
+  "orchestra": {
+    "mode": "loop",
+    "max_rounds": 3,
+    "description": "supervisor loop: impl gate + dead approaches, up to 3 agent rounds"
+  },
+  "orchestra-1round": {
+    "mode": "loop",
+    "max_rounds": 1,
+    "default": false,
+    "description": "loop with a single round: isolates the gate/brief from the retries"
+  },
+  "orchestra+critic": {
+    "mode": "loop",
+    "max_rounds": 3,
+    "critic": true,
+    "default": false,
+    "description": "orchestra plus an adversarial critic; measures veto precision (the veto does not block yet)"
+  }
+}

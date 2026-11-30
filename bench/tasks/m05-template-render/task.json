@@ -1,0 +1,10 @@
+{
+  "id": "m05-template-render",
+  "title": "render() mishandles escapes, missing keys and dotted names",
+  "tier": "medium",
+  "kind": "patch",
+  "issue": "`tmpl.render(template, context)` substitutes `{name}` placeholders. Problems:\n\n1. `{{` and `}}` should produce literal `{` and `}`; today they break.\n2. A missing name silently renders as empty; it must raise `KeyError` naming the missing key.\n3. Dotted names `{user.name}` must look up nested dicts (`context[\"user\"][\"name\"]`) or attributes.\n4. Values are converted with `str()`.\n\nDo not use `str.format` (user templates must not reach format-spec features like `{x!r}` or\n`{x:>10}`); an unclosed `{` or a stray `}` raises `ValueError`.\n",
+  "scope": [
+    "tmpl"
+  ]
+}

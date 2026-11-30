@@ -46,11 +46,13 @@ def _record_round(ctx, number: int, entry: dict) -> None:
     path = ctx.repo / STATE_RELATIVE
     path.parent.mkdir(parents=True, exist_ok=True)
     fresh = not path.exists() or path.stat().st_size == 0
+    previous = 0 if fresh else path.read_text(encoding="utf-8").count("\n## Round ")
     lines = []
     if fresh:
         lines += ["# Research rounds (engine-owned)", ""]
     lines += [
-        f"## Round {number} - {ctx.clock.iso()}",
+        # Global round number: every `research` invocation used to restart at "Round 1".
+        f"## Round {previous + 1} - {ctx.clock.iso()} (run round {number})",
         "",
         f"- accepted: {', '.join(entry['accepted']) or '-'}",
         f"- promoted: {entry['promoted'] or '-'}",
@@ -125,11 +127,20 @@ def run_research(
 
         has_next = any(item.get("status") == "next" for item in load(ctx.repo))
         if not has_next:
-            candidate = best_candidate(ctx.repo)
-            if candidate is None:
+            promoted = None
+            while promoted is None:
+                candidate = best_candidate(ctx.repo)
+                if candidate is None:
+                    break
+                try:
+                    promoted = promote_item(ctx, candidate["id"], intent=intent)
+                except RoadmapError as exc:
+                    # e.g. a vacuous accept: it is now marked, so triage skips it next time
+                    summary["needs_human"].append(str(exc))
+                    log(f"round {number}: skipped {candidate['id']}: {exc}")
+            if promoted is None:
                 summary["stopped_reason"] = "no feasible later item: roadmap needs a human"
                 break
-            promoted = promote_item(ctx, candidate["id"], intent=intent)
             entry["promoted"] = candidate["id"]
             summary["promoted"].append(candidate["id"])
             log(f"round {number}: promoted {candidate['id']} -> task {promoted['task']['id']}")

@@ -107,7 +107,9 @@ def delete_claim(repo: Path, task: str, expected: str | None = None) -> None:
 def fetch_claims(repo: Path) -> dict[str, str]:
     """Fetch every claim ref; returns {task: sha}."""
 
-    git(repo, "fetch", "--quiet", "origin", "+refs/claims/*:refs/claims/*")
+    # --prune: a claim deleted on origin (released, reaped) must disappear locally too,
+    # otherwise this clone keeps reading a stale copy and refuses its own re-claim.
+    git(repo, "fetch", "--quiet", "--prune", "origin", "+refs/claims/*:refs/claims/*")
     out = git(repo, "for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/claims").stdout
     claims: dict[str, str] = {}
     for line in out.splitlines():
@@ -158,6 +160,41 @@ def verify_claim(repo: Path, sha: str, handle: str) -> None:
         raise CoordError(f"claim {sha[:12]} is signed, but not by handle {handle!r}")
 
 
+def load_claim(repo: Path, task: str, sha: str, *, verify: bool = True) -> dict:
+    """Read a claim and, unless told otherwise, check it is signed by the handle it names.
+
+    Every reader goes through here. Before v0.7.0 only `claim` verified (and only its own
+    commit, after pushing it); `beat`, `release`, `merge` and `reap` trusted the `handle`
+    string in the JSON, so a ref pushed with plain `git push` counted as anyone's claim.
+    """
+
+    record = read_claim(repo, task, sha)
+    if verify:
+        verify_claim(repo, sha, str(record.get("handle", "")))
+    return record
+
+
+def is_verified(repo: Path, task: str, sha: str) -> bool:
+    try:
+        load_claim(repo, task, sha, verify=True)
+        return True
+    except CoordError:
+        return False
+
+
+def prove_handle(repo: Path, handle: str, signing_key: str | None) -> None:
+    """Show the caller holds the handle's private key (sign a throwaway commit, verify it).
+
+    `release` deletes a ref, which carries no signature of its own; without this, passing
+    `--handle alice` was enough to drop alice's claim.
+    """
+
+    if not signing_key:
+        raise CoordError(f"pass --sign-key: only the holder of {handle!r}'s key may do this")
+    sha = claim_commit(repo, {"task": "proof-of-handle", "handle": handle}, signing_key)
+    verify_claim(repo, sha, handle)
+
+
 def verify_handle(repo: Path, handle: str) -> Path:
     path = Path(repo) / HANDLES_DIR / f"{handle}.pub"
     if not path.exists():
@@ -169,17 +206,26 @@ def is_expired(record: dict, now: float) -> bool:
     return float(record.get("expires_at", 0)) <= now
 
 
-def reap(repo: Path, now: float, *, dry_run: bool = False) -> list[dict]:
-    """Delete claim refs whose TTL has passed (run from a scheduled job)."""
+def reap(repo: Path, now: float, *, dry_run: bool = False, verify: bool = True) -> list[dict]:
+    """Delete claim refs whose TTL has passed, and forged ones (run from a scheduled job).
+
+    A claim that is not signed by the handle it names is squatting: it is removed whatever
+    its expiry says. `verify=False` keeps the old behaviour for unsigned local experiments.
+    """
 
     reaped = []
     for task, sha in fetch_claims(repo).items():
         try:
             record = read_claim(repo, task, sha)
         except CoordError:
-            continue
-        if is_expired(record, now):
-            reaped.append({"task": task, "sha": sha, "handle": record.get("handle")})
+            record = {}
+            reason = "unreadable"
+        else:
+            reason = "expired" if is_expired(record, now) else ""
+            if not reason and verify and not is_verified(repo, task, sha):
+                reason = "unsigned"
+        if reason:
+            reaped.append({"task": task, "sha": sha, "handle": record.get("handle"), "reason": reason})
             if not dry_run:
                 delete_claim(repo, task, sha)
-    return reaped
+    return reaped

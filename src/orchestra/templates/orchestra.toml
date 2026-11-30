@@ -36,8 +36,17 @@ impl = []
 merge = []
 
 [paths]
-# Touching these raises the risk class even if no rule matches.
+# Touching these raises the risk class to T1 even if no rule matches.
 protected = ["config/**", "ledger/**"]
+# Touching these is T2 (a human token is required, never auto-merged). This config file
+# and handles/** are always critical. Add your deploy scripts, CI definitions, and any
+# code that decides whether other code is allowed in.
+critical = []
+
+[roadmap]
+# true: refuse to promote an item whose accept command already passes on the base
+# (it cannot tell done from not-done). false: promote with a warning.
+require_red = false
 
 # ---------------------------------------------------------------------------
 # Domains: one cut used for ownership, lease scope and CI shards. Keeping the

@@ -1,0 +1,10 @@
+{
+  "id": "e04-roman-subtractive",
+  "title": "to_roman() ignores subtractive notation",
+  "tier": "easy",
+  "kind": "patch",
+  "issue": "`numerals.to_roman(4)` returns `\"IIII\"` instead of `\"IV\"`; same for 9, 40, 90, 400, 900.\nUse standard subtractive notation for 1..3999. Values outside 1..3999 (and non-integers)\nraise `ValueError`.\n",
+  "scope": [
+    "numerals"
+  ]
+}

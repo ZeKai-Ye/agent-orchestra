@@ -1,0 +1,10 @@
+{
+  "id": "e03-chunk-partial",
+  "title": "chunked() drops the last partial chunk",
+  "tier": "easy",
+  "kind": "patch",
+  "issue": "`listkit.chunked([1, 2, 3, 4, 5], 2)` returns `[[1, 2], [3, 4]]`; the trailing `[5]` is lost.\nEvery element must appear exactly once, in order. `size <= 0` must raise `ValueError`\n(today it loops forever or crashes with ZeroDivisionError). Works for any iterable, including\ngenerators.\n",
+  "scope": [
+    "listkit"
+  ]
+}

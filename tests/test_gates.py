@@ -114,9 +114,11 @@ class GateTests(RepoCase):
         self.write("config/orchestra.toml", '[debt.core]\npaths = ["src/core"]\nmax_lines = 2\n')
         self.write("src/core/app.py", "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n")
         self.commit(f"feat: sub\n\nTask-Id: {task['id']}")
-        payload = self.gate(task, expect=1)
+        # Rewriting the gate's own config is T2 since v0.7.0 (exit 4); the debt step still fails.
+        payload = self.gate(task, expect=4)
         failed = [s["name"] for s in payload["steps"] if not s["ok"]]
         self.assertIn("debt: core", failed)
+        self.assertEqual(payload["risk"]["class"], "T2")
 
     def test_attempt_budget_blocks_retry(self):
         task = self.prepare(max_attempts="1")

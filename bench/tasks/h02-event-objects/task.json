@@ -1,0 +1,10 @@
+{
+  "id": "h02-event-objects",
+  "title": "Pass Event objects to bus handlers and add wildcard subscriptions",
+  "tier": "hard",
+  "kind": "cross_module",
+  "issue": "`events.bus.Bus` calls handlers as `handler(payload)`, so a handler subscribed to several\ntopics cannot tell which one fired. Change the contract:\n\n* `events.bus.Event` is an immutable object with `.name` (topic) and `.payload` (dict).\n* `Bus.subscribe(topic, handler)`; `topic` may be `\"*\"` to receive every event. Handlers are\n  called as `handler(event)` in subscription order; wildcard handlers run after the topic's own.\n* `Bus.publish(name, payload=None)` returns the number of handlers called. `payload` defaults\n  to `{}`. A handler that raises must not stop the others; after all have run, `publish`\n  raises the first error.\n* Update the publishers `events.orders.place_order` and `events.billing.charge` and the\n  subscriber `events.notify.Notifier` to the new contract. `Notifier.attach(bus)` subscribes\n  to `\"order.placed\"` and `\"payment.charged\"`; `Notifier.messages` collects strings\n  `\"order <id> placed\"` and `\"charged <amount> for <id>\"`.\n",
+  "scope": [
+    "events"
+  ]
+}

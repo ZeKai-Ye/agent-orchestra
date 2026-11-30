@@ -1,0 +1,10 @@
+{
+  "id": "m04-retry-backoff",
+  "title": "retry() needs a capped exponential backoff",
+  "tier": "medium",
+  "kind": "feature",
+  "issue": "`resilience.retry(fn, attempts=3, base=0.1, sleep=time.sleep)` calls `fn` until it succeeds.\nToday it sleeps a fixed `base` seconds between tries. Implement:\n\n* `delays(attempts, base, factor=2.0, max_delay=None)` -> list of the `attempts - 1` waits:\n  `base * factor**i`, each capped at `max_delay` when given.\n* `retry(fn, attempts=3, base=0.1, factor=2.0, max_delay=None, retry_on=(Exception,), sleep=time.sleep)`:\n  call `fn()`; on an exception that is an instance of `retry_on`, wait the next delay and try\n  again; return the first successful result. Never sleep after the last attempt. When all\n  attempts fail, re-raise the *last* exception. An exception not in `retry_on` propagates at\n  once without retrying. `attempts < 1` raises `ValueError`.\n",
+  "scope": [
+    "resilience"
+  ]
+}

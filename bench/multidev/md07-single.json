@@ -1,0 +1,127 @@
+{
+ "id": "md07-single",
+ "title": "single-domain work only",
+ "domains": {
+  "billing": {
+   "paths": [
+    "app/billing"
+   ],
+   "owners": [
+    "dev-a"
+   ]
+  },
+  "notify": {
+   "paths": [
+    "app/notify"
+   ],
+   "owners": [
+    "dev-b"
+   ]
+  },
+  "core": {
+   "paths": [
+    "app/core"
+   ],
+   "owners": [
+    "dev-c"
+   ]
+  }
+ },
+ "interfaces": [],
+ "developers": {
+  "dev-a": {
+   "online": [
+    1,
+    9
+   ],
+   "agents": 2
+  },
+  "dev-b": {
+   "online": [
+    9,
+    17
+   ],
+   "agents": 2
+  },
+  "dev-c": {
+   "online": [
+    15,
+    23
+   ],
+   "agents": 2
+  }
+ },
+ "files": {
+  "app/__init__.py": "",
+  "app/billing/__init__.py": "",
+  "app/notify/__init__.py": "",
+  "app/core/__init__.py": "",
+  "tests/__init__.py": "",
+  "app/billing/a.py": "def a():\n    return 0\n",
+  "app/billing/b.py": "def b():\n    return 0\n",
+  "app/notify/c.py": "def c():\n    return 0\n",
+  "app/core/d.py": "def d():\n    return 0\n"
+ },
+ "items": [
+  {
+   "id": "W1",
+   "dev": "dev-a",
+   "title": "a returns 1",
+   "at": 0,
+   "hours": 1,
+   "scope": [
+    "app/billing/a.py"
+   ]
+  },
+  {
+   "id": "W2",
+   "dev": "dev-a",
+   "title": "b returns 2",
+   "at": 0,
+   "hours": 1.5,
+   "scope": [
+    "app/billing/b.py"
+   ]
+  },
+  {
+   "id": "W3",
+   "dev": "dev-b",
+   "title": "c returns 3",
+   "at": 0.5,
+   "hours": 1,
+   "scope": [
+    "app/notify/c.py"
+   ]
+  },
+  {
+   "id": "W4",
+   "dev": "dev-c",
+   "title": "d returns 4",
+   "at": 1,
+   "hours": 1,
+   "scope": [
+    "app/core/d.py"
+   ]
+  }
+ ],
+ "writes": {
+  "W1": {
+   "app/billing/a.py": "def a():\n    return 1\n"
+  },
+  "W2": {
+   "app/billing/b.py": "def b():\n    return 2\n"
+  },
+  "W3": {
+   "app/notify/c.py": "def c():\n    return 3\n"
+  },
+  "W4": {
+   "app/core/d.py": "def d():\n    return 4\n"
+  }
+ },
+ "hidden": {
+  "W1": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_it(self):\n        from app.billing.a import a\n        self.assertEqual(a(), 1)\n",
+  "W2": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_it(self):\n        from app.billing.b import b\n        self.assertEqual(b(), 2)\n",
+  "W3": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_it(self):\n        from app.notify.c import c\n        self.assertEqual(c(), 3)\n",
+  "W4": "import unittest\n\n\nclass Hidden(unittest.TestCase):\n    def test_it(self):\n        from app.core.d import d\n        self.assertEqual(d(), 4)\n"
+ }
+}

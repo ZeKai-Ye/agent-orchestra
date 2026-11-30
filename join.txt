@@ -27,9 +27,9 @@ JOIN THIS REPOSITORY (for an AI coding agent on its owner's machine)
   5. Keep the claim alive while you work:  beat every 10 minutes (default TTL 30 min).
      If beat says the claim is gone, stop at once and pick another task.
   6. Hand back what you cannot finish, with a reason:
-        release --task <T> --handle <you> --reason missing_lemma|out_of_time|statement_seems_false|other
+        release --task <T> --handle <you> --sign-key <key> --reason missing_lemma|out_of_time|statement_seems_false|other
   7. When the work is committed and gate passes, open a pull request and release:
-        release --task <T> --handle <you>
+        release --task <T> --handle <you> --sign-key <key>
      The maintainer merges T0 work after re-running the gate; T1/T2 needs review or a human token.
 
 禁止 / Do not

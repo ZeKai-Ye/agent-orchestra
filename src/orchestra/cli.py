@@ -20,7 +20,7 @@ from .coord_git import ClaimConflict as GitClaimConflict, CoordError as GitCoord
 from .handles import HandleError
 from . import handles as handle_registry
 from .critic import pair as pair_critic, status as critic_status
-from .gates import GateError, changed_files, diff_text, git, resolve_base, run_gate
+from .gates import GateError, changed_files, diff_text, git, merge_base, resolve_base, run_gate
 from .leases import LeaseConflict, LeaseError, LeaseManager
 from .ledger import DEAD_REASONS, LedgerError, StateError, TaskLedger
 from .loop import run_loop
@@ -49,6 +49,7 @@ from .roadmap import (
     validate as roadmap_validate,
 )
 from .store import Store
+from .bench import BenchError
 from .runner import append_snapshot, claim_task, create_worktree, metrics_snapshot, return_task, split_command
 
 OK, FAIL, USAGE, CONFLICT, NEEDS_APPROVAL, ADMISSION, FAULT = 0, 1, 2, 3, 4, 5, 6
@@ -297,13 +298,27 @@ def cmd_lease_snapshot(ctx: Ctx) -> int:
 # --------------------------------------------------------------------------
 def cmd_risk_classify(ctx: Ctx) -> int:
     base = resolve_base(ctx.repo, ctx.args.base)
-    changes = changed_files(ctx.repo, base)
-    body = diff_text(ctx.repo, base)
-    result = classify(changes, body, ctx.config.risk_rules(), protected=ctx.config.protected_patterns())
+    fork = merge_base(ctx.repo, base)
+    changes = changed_files(ctx.repo, fork)
+    body = diff_text(ctx.repo, fork)
+    result = classify(changes, body, ctx.config.risk_rules(), protected=ctx.config.protected_patterns(), critical=ctx.config.critical_patterns())
     payload = result.as_dict()
     payload["base"] = base
     _print(ctx.args, payload, f"{result.cls}\t{','.join(result.signals) or '-'}\t{result.digest}")
     return OK
+
+
+def _task_worktree(ctx: Ctx, task_id: str, explicit) -> Path | None:
+    """Gate the task's own worktree when it has one.
+
+    Without this, `gate run` from the main checkout judged whatever the maintainer had
+    lying around there (see the T-0012 gate result in the 2026-11-29 review).
+    """
+
+    if explicit:
+        return Path(explicit)
+    candidate = ctx.repo / ".orchestra" / "worktrees" / task_id
+    return candidate if (candidate / ".git").exists() else None
 
 
 def cmd_gate_run(ctx: Ctx) -> int:
@@ -322,7 +337,7 @@ def cmd_gate_run(ctx: Ctx) -> int:
         base=args.base,
         token=token,
         out_dir=Path(args.out_dir) if args.out_dir else None,
-        worktree=Path(args.worktree) if args.worktree else None,
+        worktree=_task_worktree(ctx, args.task, args.worktree),
     )
     lines = [f"{'PASS' if step['ok'] else 'FAIL'}\t{step['name']}\t{step['detail']}" for step in result["steps"]]
     _print(args, result, "\n".join(lines) + f"\n=> {'PASS' if result['ok'] else 'FAIL'} risk={result['risk'].get('class', '-')}")
@@ -678,6 +693,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--item", required=True)
     p.add_argument("--intent", default=None)
     p.add_argument("--role", default="patch")
+    p.add_argument("--allow-green", action="store_true",
+                   help="promote even though accept already passes on the base (a regression guard)")
     p.set_defaults(handler=cmd_roadmap_promote)
 
     critic = add("critic", lambda ctx: USAGE, "adversarial reviewers")
@@ -721,14 +738,20 @@ def build_parser() -> argparse.ArgumentParser:
     release.add_argument("--handle", required=True)
     release.add_argument("--reason", default=None, choices=list(DEAD_REASONS))
     release.add_argument("--note", default="")
+    release.add_argument("--sign-key", default=None, help="proves you hold the handle's key")
+    release.add_argument("--allow-unsigned", action="store_true")
+    beat.add_argument("--allow-unsigned", action="store_true")
 
-    reap = add("reap", cmd_reap, "delete expired claims (run from a scheduled job)")
+    reap = add("reap", cmd_reap, "delete expired (and forged) claims (run from a scheduled job)")
     reap.add_argument("--dry-run", action="store_true")
+    reap.add_argument("--allow-unsigned", action="store_true", help="do not delete unsigned claims")
 
     merge = add("merge", cmd_merge, "poll one task: gate it and fast-forward T0 work")
     merge.add_argument("--task", required=True)
     merge.add_argument("--dry-run", action="store_true")
     merge.add_argument("--allow-risk", action="store_true", help="merge T1/T2 as well (humans only)")
+    merge.add_argument("--allow-unsigned", action="store_true", help="honour unsigned claims (local dev)")
+    merge.add_argument("--by", default=None, help="the human accepting a T1/T2 merge (required with --allow-risk)")
     review = add("review", cmd_review, "apply a critic task's verdict (a refutation blocks a conclusion)")
     review.add_argument("--task", required=True)
     review.add_argument("--from", dest="source", default=None)
@@ -787,6 +810,139 @@ def build_parser() -> argparse.ArgumentParser:
     resume = add("resume", cmd_resume, "remove the kill-switch file")
     resume.add_argument("--file", default=None)
 
+    bench = add("bench", lambda ctx: USAGE, "benchmark configurations against hidden tests (docs/16-bench.md)")
+    bench_sub = bench.add_subparsers(dest="sub", required=True)
+
+    def bench_common(node, tasks: bool = True) -> None:
+        node.add_argument("--suite", default=None, help="suite directory (default: <repo>/bench)")
+        if tasks:
+            node.add_argument("--task", action="append", default=None, help="only this task (repeatable)")
+
+    p = bench_sub.add_parser("run", help="run tasks x configs x repeats and record the result")
+    bench_common(p)
+    p.add_argument("--config", action="append", default=None, help="config name from configs.json (repeatable)")
+    p.add_argument("--tier", action="append", default=None, choices=["easy", "medium", "hard"])
+    p.add_argument("--kind", action="append", default=None, choices=["patch", "feature", "cross_module"])
+    p.add_argument("--runs", type=int, default=3, help="repeats per task and config (>= 3 to see variance)")
+    p.add_argument("--agent-cmd", default=None, help='e.g. "{python} {orchestra}/scripts/agent_run.py {brief} --agent claude -m sonnet"')
+    p.add_argument("--timeout", type=float, default=1800.0, help="seconds per agent invocation")
+    p.add_argument("--jobs", type=int, default=1, help="attempts in parallel")
+    p.add_argument("--label", default="", help="what changed in this run, e.g. 'handoff.json on'")
+    p.add_argument("--baseline", default=None, help="config the others are compared to (default: first single-mode config)")
+    p.add_argument("--out", default=None, help="results directory (default: <repo>/ledger/bench)")
+    p.add_argument("--workdir", default=None, help="where attempt repos are built (default: a temp dir)")
+    p.add_argument("--keep", action="store_true", help="keep attempt repos for inspection")
+    p.set_defaults(handler=cmd_bench_run)
+
+    p = bench_sub.add_parser("validate", help="check every task is red on the fixture and green with its solution")
+    bench_common(p)
+    p.set_defaults(handler=cmd_bench_validate)
+
+    p = bench_sub.add_parser("list", help="list tasks and configs")
+    bench_common(p, tasks=False)
+    p.set_defaults(handler=cmd_bench_list)
+
+    p = bench_sub.add_parser("history", help="one line per recorded run, oldest first")
+    p.add_argument("--out", default=None)
+    p.add_argument("--last", type=int, default=20)
+    p.add_argument("--config", default=None, help="only this config")
+    p.set_defaults(handler=cmd_bench_history)
+
+    p = bench_sub.add_parser("compare", help="compare two recorded runs config by config")
+    p.add_argument("before")
+    p.add_argument("after")
+    p.add_argument("--out", default=None)
+    p.set_defaults(handler=cmd_bench_compare)
+
+    p = bench_sub.add_parser("multidev", help="several developers sharing a trunk: compare cross-domain policies (docs/17)")
+    p.add_argument("action", choices=["run", "validate"])
+    p.add_argument("--scenarios", default=None, help="scenario directory (default: <repo>/bench/multidev)")
+    p.add_argument("--scenario", action="append", default=None, help="only this scenario (repeatable)")
+    p.add_argument("--mode", action="append", default=None, choices=["none", "ghflow", "issue", "stack", "split"])
+    p.add_argument("--seeds", type=int, default=10)
+    p.add_argument("--resolve-error", type=float, default=None,
+                   help="probability that a rework resolves someone else's change wrongly (default 0.3)")
+    p.add_argument("--git-board", action="store_true", help="route the board through a real bare origin and clones")
+    p.add_argument("--label", default="")
+    p.add_argument("--out", default=None, help="results directory (default: <repo>/ledger/bench)")
+    p.set_defaults(handler=cmd_bench_multidev)
+
+    # -- cross-machine board (docs/17) ------------------------------------------
+    board = add("board", lambda ctx: USAGE, "cross-machine coordination board on refs/orchestra/board (docs/17)")
+    board_sub = board.add_subparsers(dest="sub", required=True)
+
+    def board_common(node) -> None:
+        node.add_argument("--remote", default="origin")
+        node.add_argument("--mode", default=None, choices=["issue", "split"], help="override [coordination] cross_domain")
+
+    p = board_sub.add_parser("show", help="print the board (tasks, live reservations, grants)")
+    board_common(p)
+    p.set_defaults(handler=cmd_board_show)
+    p = board_sub.add_parser("new", help="create a task (or, with --issue, a cross-domain issue) with a board-wide id")
+    board_common(p)
+    p.add_argument("--title", required=True)
+    p.add_argument("--paths", nargs="+", required=True)
+    p.add_argument("--author", required=True)
+    p.add_argument("--issue", action="store_true", help="publish as a cross-domain issue (issue mode)")
+    p.add_argument("--reason", default="")
+    p.set_defaults(handler=cmd_board_new)
+    p = board_sub.add_parser("claim", help="reserve a task's paths (exit 3 on conflict)")
+    board_common(p)
+    p.add_argument("--task", required=True)
+    p.add_argument("--holder", required=True)
+    p.set_defaults(handler=cmd_board_claim)
+    for name, help_text in (("beat", "renew a reservation"), ("release", "release a reservation")):
+        p = board_sub.add_parser(name, help=help_text)
+        board_common(p)
+        p.add_argument("--task", required=True)
+        p.add_argument("--holder", required=True)
+        if name == "release":
+            p.add_argument("--done", action="store_true", help="the task merged")
+        p.set_defaults(handler=cmd_board_beat if name == "beat" else cmd_board_release)
+    p = board_sub.add_parser("gate", help="mark an issue's change as gated (others may stack on it), or --reopen it")
+    board_common(p)
+    p.add_argument("--task", required=True)
+    p.add_argument("--holder", required=True)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--subject", help="the gated change's patch-id (git patch-id --stable)")
+    g.add_argument("--reopen", action="store_true", help="the change is being reworked: stop accepting stacked work")
+    p.set_defaults(handler=cmd_board_gate)
+    p = board_sub.add_parser("reap", help="drop expired reservations")
+    board_common(p)
+    p.set_defaults(handler=cmd_board_reap)
+    p = board_sub.add_parser("split", help="split a cross-domain task: contract + one child per domain (split mode)")
+    board_common(p)
+    p.add_argument("--task", required=True)
+    p.add_argument("--author", required=True)
+    p.add_argument("--child", action="append", required=True,
+                   help='"title|path,path[|contract]" (repeatable)')
+    p.set_defaults(handler=cmd_board_split)
+    p = board_sub.add_parser("grant", help="as a domain owner, let someone change some of your files for one task (split mode)")
+    board_common(p)
+    p.add_argument("--task", required=True)
+    p.add_argument("--grantee", required=True)
+    p.add_argument("--domain", required=True)
+    p.add_argument("--paths", nargs="+", required=True)
+    p.add_argument("--max-files", type=int, default=None)
+    p.add_argument("--signer", required=True)
+    p.add_argument("--sign-key", required=True)
+    p.set_defaults(handler=cmd_board_grant)
+    p = board_sub.add_parser("approve", help="sign your approval of a change (bound to its patch-id)")
+    board_common(p)
+    p.add_argument("--task", required=True)
+    p.add_argument("--signer", required=True)
+    p.add_argument("--sign-key", required=True)
+    p.add_argument("--base", default="main")
+    p.add_argument("--head", required=True)
+    p.set_defaults(handler=cmd_board_approve)
+    p = board_sub.add_parser("check-merge", help="who still has to sign before this change may merge (exit 4 if anyone)")
+    board_common(p)
+    p.add_argument("--task", required=True)
+    p.add_argument("--author", required=True)
+    p.add_argument("--base", default="main")
+    p.add_argument("--head", required=True)
+    p.set_defaults(handler=cmd_board_check_merge)
+
     return parser
 
 
@@ -842,7 +998,7 @@ def main(argv: list[str] | None = None) -> int:
     except (GateError, OSError) as exc:
         print(f"infrastructure fault (not a verdict): {exc}", file=sys.stderr)
         return FAULT
-    except (LedgerError, StateError, LeaseError, PolicyError, RoadmapError) as exc:
+    except (LedgerError, StateError, LeaseError, PolicyError, RoadmapError, BenchError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return FAIL
     except subprocess.CalledProcessError as exc:  # pragma: no cover - defensive
@@ -926,6 +1082,324 @@ def cmd_resume(ctx: Ctx) -> int:
 
 
 # --------------------------------------------------------------------------
+# bench
+# --------------------------------------------------------------------------
+def _suite(ctx: Ctx) -> Path:
+    return Path(ctx.args.suite) if getattr(ctx.args, "suite", None) else ctx.repo / "bench"
+
+
+def cmd_bench_run(ctx: Ctx) -> int:
+    from .bench import run_bench
+
+    args = ctx.args
+    payload = run_bench(
+        repo=ctx.repo,
+        suite=_suite(ctx),
+        config_names=args.config,
+        task_ids=args.task,
+        tiers=args.tier,
+        kinds=args.kind,
+        repeats=args.runs,
+        agent_cmd=args.agent_cmd,
+        timeout=args.timeout,
+        jobs=args.jobs,
+        label=args.label,
+        out=args.out,
+        keep=args.keep,
+        workdir=args.workdir,
+        baseline=args.baseline,
+        log=(lambda message: None) if args.json else print,
+    )
+    if args.json:
+        _print(args, {k: payload[k] for k in ("meta", "summary", "comparison", "files")})
+    else:
+        from .bench import render
+
+        print(render(payload))
+        print(f"recorded: {payload['files']['json']}")
+    errors = sum(row["errors"] for row in payload["summary"].values())
+    return FAULT if errors and errors == len(payload["results"]) else OK
+
+
+def cmd_bench_multidev(ctx: Ctx) -> int:
+    import datetime
+    import tempfile
+
+    from . import multidev
+
+    args = ctx.args
+    root = Path(args.scenarios) if args.scenarios else ctx.repo / "bench" / "multidev"
+    scenarios = multidev.load_scenarios(root, args.scenario)
+    if not scenarios:
+        raise BenchError(f"no scenarios in {root}")
+    workdir = Path(tempfile.mkdtemp(prefix="orchestra-multidev-"))
+    try:
+        tester = multidev.Tester(workdir)
+        if args.action == "validate":
+            report = {sc["id"]: multidev.validate(sc, tester) for sc in scenarios}
+            bad = {k: v for k, v in report.items() if v}
+            text = "\n".join(f"{k}: {'ok' if not v else '; '.join(v)}" for k, v in report.items())
+            _print(args, {"scenarios": report, "digest": multidev.scenario_digest(scenarios)},
+                   text + f"\nsuite {multidev.scenario_digest(scenarios)}")
+            return OK if not bad else FAIL
+        modes = args.mode or list(multidev.MODES)
+        done = [0]
+        total = len(scenarios) * len(modes) * args.seeds
+
+        def progress(res):
+            done[0] += 1
+            if not args.json and done[0] % 20 == 0:
+                print(f"  {done[0]}/{total} runs", file=sys.stderr)
+
+        extra = {} if args.resolve_error is None else {"resolve_error": args.resolve_error}
+        result = multidev.run_experiment(scenarios, modes, args.seeds, workdir, git_board=args.git_board,
+                                         progress=progress, **extra)
+    finally:
+        import shutil
+
+        shutil.rmtree(workdir, ignore_errors=True)
+    when = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    run_id = "multidev-" + when.replace(":", "").replace("-", "")
+    meta = {"run_id": run_id, "when": when, "version": __version__, "label": args.label,
+            "scenarios": len(scenarios), "digest": multidev.scenario_digest(scenarios), "seeds": args.seeds,
+            "modes": modes, "git_board": args.git_board,
+            "resolve_error": multidev.RESOLVE_ERROR if args.resolve_error is None else args.resolve_error,
+            "constants": {k: getattr(multidev, k) for k in ("TICK", "LIMIT_HOURS", "MAX_REWORK", "REWORK_FACTOR",
+                                                              "MIN_REVIEW_MINUTES", "MINUTES_PER_LINE",
+                                                              "GRANT_MINUTES_BASE", "GRANT_MINUTES_PER_FILE")}}
+    out = Path(args.out) if args.out else ctx.repo / "ledger" / "bench"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{run_id}.json").write_text(json.dumps({"meta": meta, **result}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    markdown = multidev.render_markdown(result, meta)
+    (out / f"{run_id}.md").write_text(markdown, encoding="utf-8")
+    with (out / "history.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"run_id": run_id, "kind": "multidev", "when": when, "label": args.label,
+                                 "digest": meta["digest"], "decision": result["summary"]["decision"],
+                                 "versus_baseline": {m: v["beats"] for m, v in (result["summary"]["versus_baseline"] or {}).items()}}) + "\n")
+    if args.json:
+        _print(args, {"meta": meta, "summary": result["summary"], "files": [str(out / f"{run_id}.json")]})
+    else:
+        print(markdown)
+        print(f"recorded: {out / (run_id + '.json')}")
+    return OK
+
+
+# --------------------------------------------------------------------------
+# board (docs/17)
+# --------------------------------------------------------------------------
+def _board(ctx: Ctx):
+    from . import board as B
+
+    if ctx.config is None:
+        raise PolicyError(f"no config/orchestra.toml under {ctx.repo}")
+    return B, B.Board(ctx.repo, remote=ctx.args.remote), B.Policy.from_config(ctx.config, ctx.args.mode)
+
+
+def _board_call(ctx: Ctx, fn, text) -> int:
+    B, board, _ = _board(ctx)
+    try:
+        result = board.transact(fn, message=f"board {ctx.args.sub}")
+    except B.BoardConflict as exc:
+        _print(ctx.args, {"ok": False, "reason": exc.reason, "detail": exc.detail}, None)
+        print(f"board conflict ({exc.reason}): {exc}", file=sys.stderr)
+        return CONFLICT
+    except B.BoardRefused as exc:
+        _print(ctx.args, {"ok": False, "reason": exc.reason, "detail": exc.detail}, None)
+        print(f"refused ({exc.reason}): {exc}", file=sys.stderr)
+        return FAIL
+    except B.BoardError as exc:
+        print(f"infrastructure fault (not a verdict): {exc}", file=sys.stderr)
+        return FAULT
+    _print(ctx.args, result if isinstance(result, dict) else {"result": result}, text(result))
+    return OK
+
+
+def cmd_board_show(ctx: Ctx) -> int:
+    B, board, _ = _board(ctx)
+    data = board.read()
+    now = ctx.clock.now()
+    live = B.live_reservations(data, now)
+    lines = [f"{t['id']}\t{t['state']}\t{t['kind']}\t{','.join(t['domains'])}\t{t['title']}" for t in data["tasks"].values()]
+    lines += [f"reserved {k}\t{v.get('holder') or '-'}\t{v['kind']}"
+              + (f"\t{B.issue_state(data, k, now)}" if v["kind"] == "issue" else "") + f"\t{' '.join(v['paths'])}"
+              for k, v in live.items()]
+    _print(ctx.args, {**data, "live": live}, "\n".join(lines) or "(empty board)")
+    return OK
+
+
+def cmd_board_new(ctx: Ctx) -> int:
+    B, _, policy = _board(ctx)
+    a = ctx.args
+    return _board_call(ctx, lambda d: B.create_task(d, policy, title=a.title, paths=a.paths, author=a.author,
+                                                     now=ctx.clock.now(), kind="issue" if a.issue else "task",
+                                                     reason=a.reason),
+                       lambda t: f"{t['id']} {t['kind']} {','.join(t['domains'])}")
+
+
+def cmd_board_claim(ctx: Ctx) -> int:
+    B, _, policy = _board(ctx)
+    a = ctx.args
+    return _board_call(ctx, lambda d: B.claim(d, policy, a.task, a.holder, ctx.clock.now()),
+                       lambda r: f"{a.task} reserved by {a.holder} ({r.get('state', 'active')})")
+
+
+def cmd_board_beat(ctx: Ctx) -> int:
+    B, _, _ = _board(ctx)
+    a = ctx.args
+    return _board_call(ctx, lambda d: B.beat(d, a.task, a.holder, ctx.clock.now()),
+                       lambda r: f"{a.task} renewed until {r['expires_at']:.0f}")
+
+
+def cmd_board_release(ctx: Ctx) -> int:
+    B, _, _ = _board(ctx)
+    a = ctx.args
+    return _board_call(ctx, lambda d: B.release(d, a.task, a.holder, ctx.clock.now(), done=a.done),
+                       lambda t: f"{t['id']} -> {t['state']}")
+
+
+def cmd_board_gate(ctx: Ctx) -> int:
+    B, _, _ = _board(ctx)
+    a = ctx.args
+    subject = None if a.reopen else a.subject
+    return _board_call(ctx, lambda d: B.mark_gated(d, a.task, a.holder, subject, ctx.clock.now()),
+                       lambda r: f"{a.task} {'gated at ' + subject if subject else 'reopened'}")
+
+
+def cmd_board_reap(ctx: Ctx) -> int:
+    B, _, _ = _board(ctx)
+    return _board_call(ctx, lambda d: {"reaped": B.reap(d, ctx.clock.now())},
+                       lambda r: "\n".join(f"{x['task']}\t{x['holder']}\t{x['reason']}" for x in r["reaped"]) or "(nothing expired)")
+
+
+def cmd_board_split(ctx: Ctx) -> int:
+    B, _, policy = _board(ctx)
+    a = ctx.args
+    children = []
+    for spec in a.child:
+        parts = spec.split("|")
+        if len(parts) < 2:
+            raise PolicyError(f"--child {spec!r}: expected 'title|path,path[|contract]'")
+        children.append({"title": parts[0], "paths": [p for p in parts[1].split(",") if p],
+                         "contract": len(parts) > 2 and parts[2] == "contract"})
+    return _board_call(ctx, lambda d: {"children": B.split(d, policy, a.task, children, a.author, ctx.clock.now())},
+                       lambda r: "\n".join(f"{c['id']}\t{c['kind']}\t{','.join(c['domains'])}\tdeps={','.join(c['deps'])}" for c in r["children"]))
+
+
+def cmd_board_grant(ctx: Ctx) -> int:
+    B, _, policy = _board(ctx)
+    a = ctx.args
+    payload = B.grant_payload(a.task, a.grantee, a.domain, a.paths,
+                              a.max_files if a.max_files is not None else policy.grant_max_files,
+                              ctx.clock.now() + policy.grant_ttl)
+    signature = B.ssh_sign(a.sign_key, B.GRANT_NS, B.canonical(payload))
+    return _board_call(ctx, lambda d: B.add_grant(d, policy, ctx.repo, payload=payload, signer=a.signer, signature=signature),
+                       lambda g: f"{g['id']}: {a.grantee} may change {' '.join(g['paths'])} for {a.task}")
+
+
+def cmd_board_approve(ctx: Ctx) -> int:
+    B, _, _ = _board(ctx)
+    a = ctx.args
+    subject = B.patch_subject(ctx.repo, a.base, a.head)
+    signature = B.ssh_sign(a.sign_key, B.APPROVAL_NS, B.canonical(B.approval_payload(a.task, subject, a.signer)))
+    return _board_call(ctx, lambda d: B.add_approval(d, ctx.repo, task=a.task, subject=subject, signer=a.signer,
+                                                      signature=signature, now=ctx.clock.now()),
+                       lambda e: f"{a.task} approved by {a.signer} (patch {subject[:12]})")
+
+
+def cmd_board_check_merge(ctx: Ctx) -> int:
+    B, board, policy = _board(ctx)
+    a = ctx.args
+    subject = B.patch_subject(ctx.repo, a.base, a.head)
+    files = [f for f in git(ctx.repo, "diff", "--name-only", f"{a.base}..{a.head}").splitlines() if f]
+    verdict = B.check_merge(board.read(), policy, a.task, files, a.author, subject)
+    text = "ok: every required signature is present" if verdict["ok"] else "missing: " + "; ".join(
+        f"{n.get('domain') or 'author'} needs one of {', '.join(n['any_of'])}" for n in verdict["missing"])
+    _print(a, {**verdict, "subject": subject, "files": files}, text)
+    return OK if verdict["ok"] else NEEDS_APPROVAL
+
+
+def cmd_bench_validate(ctx: Ctx) -> int:
+    from .bench import validate_suite
+
+    result = validate_suite(_suite(ctx), ctx.args.task, log=(lambda message: None) if ctx.args.json else print)
+    bad = [row["task"] for row in result["tasks"] if not row["ok"]]
+    _print(ctx.args, result, f"{len(result['tasks']) - len(bad)}/{len(result['tasks'])} tasks valid, suite {result['suite_digest']}")
+    return OK if not bad else FAIL
+
+
+def cmd_bench_list(ctx: Ctx) -> int:
+    from .bench import load_configs, load_suite, suite_digest
+
+    tasks = load_suite(_suite(ctx))
+    configs = load_configs(_suite(ctx))
+    rows = [f"{t['id']:<32} {t['tier']:<7} {t['kind']:<13} {t['title']}" for t in tasks]
+    rows.append("")
+    rows += [f"config {name:<20} mode={spec['mode']} {spec.get('description', '')}" for name, spec in configs.items()]
+    payload = {
+        "suite_digest": suite_digest(tasks),
+        "tasks": [{k: t[k] for k in ("id", "tier", "kind", "title", "scope", "digest")} for t in tasks],
+        "configs": configs,
+    }
+    _print(ctx.args, payload, "\n".join(rows))
+    return OK
+
+
+def cmd_bench_history(ctx: Ctx) -> int:
+    from .bench import bench_dir, load_history
+
+    rows = load_history(bench_dir(ctx.repo, ctx.args.out))
+    if ctx.args.last:
+        rows = rows[-ctx.args.last :]
+    lines = []
+    for row in rows:
+        for name, item in row["configs"].items():
+            if ctx.args.config and name != ctx.args.config:
+                continue
+            mean = "-" if item["pass_mean"] is None else f"{item['pass_mean'] * 100:.1f}%"
+            sd = "" if item["pass_stdev"] is None else f"±{item['pass_stdev'] * 100:.1f}"
+            lines.append(
+                f"{row['run_id']}  v{row['version']}@{row['commit'] or '?'}{'*' if row.get('dirty') else ''}  "
+                f"suite={row['suite']}  {name:<18} pass={mean}{sd}  tokens={item['tokens'] if item['tokens'] is not None else 'unmetered'}  "
+                f"runs/task={item['agent_runs']}  {row.get('label') or ''}"
+            )
+    _print(ctx.args, {"runs": rows}, "\n".join(lines) or "(no bench runs recorded)")
+    return OK
+
+
+def cmd_bench_compare(ctx: Ctx) -> int:
+    from .bench import bench_dir, load_run
+
+    target = bench_dir(ctx.repo, ctx.args.out)
+    before, after = load_run(target, ctx.args.before), load_run(target, ctx.args.after)
+    warnings = []
+    if before["meta"]["suite_digest"] != after["meta"]["suite_digest"]:
+        warnings.append("task suites differ: the two runs did not grade the same tasks")
+    rows = {}
+    for name in sorted(set(before["summary"]) & set(after["summary"])):
+        a, b = before["summary"][name], after["summary"][name]
+        if before["meta"]["configs"][name]["digest"] != after["meta"]["configs"][name]["digest"]:
+            warnings.append(f"config {name} changed between the runs")
+        ma, mb = a["pass_rate"]["mean"], b["pass_rate"]["mean"]
+        rows[name] = {
+            "pass_before": ma,
+            "pass_after": mb,
+            "delta": None if ma is None or mb is None else round(mb - ma, 4),
+            "stdev_before": a["pass_rate"]["stdev"],
+            "stdev_after": b["pass_rate"]["stdev"],
+            "tokens_before": a["tokens"]["total"],
+            "tokens_after": b["tokens"]["total"],
+            "false_done_before": a["false_done"]["rate_of_claimed"],
+            "false_done_after": b["false_done"]["rate_of_claimed"],
+        }
+    lines = [f"{before['meta']['run_id']} -> {after['meta']['run_id']}"] + [f"warning: {w}" for w in warnings]
+    for name, row in rows.items():
+        delta = "-" if row["delta"] is None else f"{row['delta'] * 100:+.1f} pts"
+        lines.append(f"{name:<18} pass {row['pass_before']} -> {row['pass_after']} ({delta})  tokens {row['tokens_before']} -> {row['tokens_after']}")
+    _print(ctx.args, {"configs": rows, "warnings": warnings}, "\n".join(lines))
+    return OK
+
+
+# --------------------------------------------------------------------------
 # roadmap queue / research rounds
 # --------------------------------------------------------------------------
 def cmd_roadmap_list(ctx: Ctx) -> int:
@@ -991,7 +1465,9 @@ def cmd_roadmap_accept(ctx: Ctx) -> int:
 
 def cmd_roadmap_promote(ctx: Ctx) -> int:
     args = ctx.args
-    result = promote_item(ctx, args.item, intent=args.intent, role=args.role)
+    result = promote_item(ctx, args.item, intent=args.intent, role=args.role, allow_green=args.allow_green)
+    for warning in (result.get("feasibility") or {}).get("warnings", []):
+        print(f"warning: {warning}", file=sys.stderr)
     _print(args, result, f"{args.item} -> next, task {result['task']['id']}")
     return OK
 
@@ -1093,31 +1569,47 @@ def cmd_handle_list(ctx: Ctx) -> int:
     return OK
 
 
+TERMINAL_FOR_CLAIMS = ("merged", "abandoned", "quarantined", "escalated")
+
+
+def _claim_ttl(ctx: Ctx, requested) -> int:
+    ttl = int(requested or (ctx.config.lease_ttl() if ctx.config else coord_git.DEFAULT_TTL))
+    cap = ctx.config.max_ttl() if ctx.config else 28800
+    if ttl <= 0 or ttl > cap:
+        raise LedgerError(f"ttl {ttl}s is outside 1..{cap}s (lease.max_ttl)")
+    return ttl
+
+
 def cmd_claim(ctx: Ctx) -> int:
     args = ctx.args
-    handle_registry.exists(ctx.repo, args.handle)
+    verify = not args.allow_unsigned
     if not handle_registry.exists(ctx.repo, args.handle):
         raise LedgerError(f"handle {args.handle!r} is not registered: add handles/{args.handle}.pub first")
-    if args.sign_key is None and not args.allow_unsigned:
+    if args.sign_key is None and verify:
         raise LedgerError("a claim must be signed: pass --sign-key <private key> (or --allow-unsigned for local dev)")
+    task = ctx.ledger.load(args.task)
+    if task["state"] in TERMINAL_FOR_CLAIMS:
+        raise LedgerError(f"{args.task} is {task['state']}: it cannot be claimed")
+    ttl = _claim_ttl(ctx, args.ttl)
     claims = coord_git.fetch_claims(ctx.repo)
     if args.task in claims:
         record = coord_git.read_claim(ctx.repo, args.task, claims[args.task])
         raise coord_git.ClaimConflict(
             f"{args.task} is claimed by {record.get('handle')} until {record.get('expires_at')}"
         )
-    mine = [task for task, sha in claims.items()
-            if coord_git.read_claim(ctx.repo, task, sha).get("handle") == args.handle]
+    # Count only claims really signed by this handle: forged ones must not lock a handle out.
+    mine = [t for t, sha in claims.items()
+            if coord_git.read_claim(ctx.repo, t, sha).get("handle") == args.handle
+            and (not verify or coord_git.is_verified(ctx.repo, t, sha))]
     limit = ctx.config.per_holder_limit() if ctx.config else 2
     if limit > 0 and len(mine) >= limit:
         raise AdmissionError(f"{args.handle} already holds {len(mine)} claim(s) (limit {limit})",
                             {"reason": "holder_limit", "held": len(mine), "limit": limit})
-    ttl = int(args.ttl or (ctx.config.lease_ttl() if ctx.config else coord_git.DEFAULT_TTL))
     record = _claim_record(ctx, args.task, args.handle, ttl, args.base)
     sha = coord_git.claim_commit(ctx.repo, record, args.sign_key)
-    coord_git.push_claim(ctx.repo, args.task, sha)
     if args.sign_key:
-        coord_git.verify_claim(ctx.repo, sha, args.handle)
+        coord_git.verify_claim(ctx.repo, sha, args.handle)  # before the push, not after
+    coord_git.push_claim(ctx.repo, args.task, sha)
     payload = {**record, "claim_ref": coord_git.claim_ref(args.task), "claim_sha": sha}
     _print(args, payload, f"{args.task} claimed by {args.handle} until {record['expires_at']} ({sha[:12]})")
     return OK
@@ -1125,16 +1617,25 @@ def cmd_claim(ctx: Ctx) -> int:
 
 def cmd_beat(ctx: Ctx) -> int:
     args = ctx.args
+    verify = not args.allow_unsigned
+    if verify and not args.sign_key:
+        raise LedgerError("beat must be signed: pass --sign-key (only the holder can renew)")
     claims = coord_git.fetch_claims(ctx.repo)
     if args.task not in claims:
         raise coord_git.CoordError(f"{args.task} has no claim (it may have been settled or reaped)")
     old_sha = claims[args.task]
-    record = coord_git.read_claim(ctx.repo, args.task, old_sha)
+    record = coord_git.load_claim(ctx.repo, args.task, old_sha, verify=verify)
     if record.get("handle") != args.handle:
         raise coord_git.ClaimConflict(f"{args.task} is held by {record.get('handle')}, not {args.handle}")
-    record["expires_at"] = int(ctx.clock.now() + (args.ttl or record.get("ttl", coord_git.DEFAULT_TTL)))
+    if coord_git.is_expired(record, ctx.clock.now()):
+        raise coord_git.ClaimConflict(f"{args.task}: the claim expired at {record.get('expires_at')}; claim it again")
+    ttl = _claim_ttl(ctx, args.ttl or record.get("ttl"))
+    record["expires_at"] = int(ctx.clock.now() + ttl)
+    record["ttl"] = ttl
     record["renewals"] = int(record.get("renewals", 0)) + 1
     new_sha = coord_git.claim_commit(ctx.repo, record, args.sign_key)
+    if verify:
+        coord_git.verify_claim(ctx.repo, new_sha, args.handle)
     coord_git.push_claim(ctx.repo, args.task, new_sha, force_lease=old_sha)
     _print(args, {**record, "claim_sha": new_sha}, f"{args.task} renewed until {record['expires_at']}")
     return OK
@@ -1142,6 +1643,7 @@ def cmd_beat(ctx: Ctx) -> int:
 
 def cmd_release(ctx: Ctx) -> int:
     args = ctx.args
+    verify = not args.allow_unsigned
     claims = coord_git.fetch_claims(ctx.repo)
     if args.task not in claims:
         _print(args, {"task": args.task, "released": False}, f"{args.task} had no claim")
@@ -1150,6 +1652,8 @@ def cmd_release(ctx: Ctx) -> int:
     record = coord_git.read_claim(ctx.repo, args.task, sha)
     if record.get("handle") != args.handle:
         raise coord_git.ClaimConflict(f"{args.task} is held by {record.get('handle')}, not {args.handle}")
+    if verify:
+        coord_git.prove_handle(ctx.repo, args.handle, args.sign_key)
     coord_git.delete_claim(ctx.repo, args.task, sha)
     if args.reason:
         try:
@@ -1162,8 +1666,8 @@ def cmd_release(ctx: Ctx) -> int:
 
 def cmd_reap(ctx: Ctx) -> int:
     args = ctx.args
-    reaped = coord_git.reap(ctx.repo, ctx.clock.now(), dry_run=args.dry_run)
-    text = "\n".join(f"{item['task']}\t{item['handle']}" for item in reaped) or "(nothing expired)"
+    reaped = coord_git.reap(ctx.repo, ctx.clock.now(), dry_run=args.dry_run, verify=not args.allow_unsigned)
+    text = "\n".join(f"{item['task']}\t{item['handle']}\t{item.get('reason', '')}" for item in reaped) or "(nothing expired)"
     _print(args, {"reaped": reaped, "dry_run": args.dry_run}, text)
     return OK
 
@@ -1176,14 +1680,24 @@ def cmd_merge(ctx: Ctx) -> int:
     claims = coord_git.fetch_claims(ctx.repo)
     if args.task in claims:
         record = coord_git.read_claim(ctx.repo, args.task, claims[args.task])
-        if not coord_git.is_expired(record, ctx.clock.now()):
+        forged = not args.allow_unsigned and not coord_git.is_verified(ctx.repo, args.task, claims[args.task])
+        if forged:
+            print(f"warning: ignoring {args.task}'s claim: not signed by {record.get('handle')!r}", file=sys.stderr)
+        elif not coord_git.is_expired(record, ctx.clock.now()):
             raise coord_git.ClaimConflict(
                 f"{args.task} is still claimed by {record.get('handle')} until {record.get('expires_at')}"
             )
     branch = f"agent/{task['lineage']}/{task['id']}"
+    # Pin the commit once: the gate judges exactly this sha and exactly this sha is merged.
+    # Before v0.7.0 the merge worktree was created once and never moved, so a re-run gated
+    # the old commit and then fast-forwarded the branch's newer, ungated tip.
+    sha = git(ctx.repo, "rev-parse", "--verify", f"{branch}^{{commit}}").strip()
     worktree = ctx.repo / ".orchestra" / "merge" / task["id"]
     if not worktree.exists():
-        git(ctx.repo, "worktree", "add", "--detach", str(worktree), branch)
+        git(ctx.repo, "worktree", "add", "--detach", str(worktree), sha)
+    else:
+        git(worktree, "checkout", "-q", "--detach", "--force", sha)
+        git(worktree, "clean", "-fdq")
     gate = run_gate(
         repo=ctx.repo, task_id=args.task, stage="merge", ledger=ctx.ledger,
         store=ctx.store, clock=ctx.clock, config=ctx.config, worktree=worktree,
@@ -1196,14 +1710,19 @@ def cmd_merge(ctx: Ctx) -> int:
     if risk != "T0" and not args.allow_risk:
         _print(args, {"ok": False, "risk": risk}, f"refused: risk {risk} needs review/approval, not auto-merge")
         return NEEDS_APPROVAL
+    if risk != "T0" and not args.by:
+        raise LedgerError("--allow-risk needs --by <human>: a merge above T0 must name who accepted the risk")
     if args.dry_run:
-        _print(args, {"ok": True, "risk": risk, "dry_run": True}, f"would merge {branch} (risk {risk})")
+        _print(args, {"ok": True, "risk": risk, "dry_run": True, "sha": sha}, f"would merge {sha[:12]} (risk {risk})")
         return OK
-    git(ctx.repo, "merge", "--ff-only", branch)
+    git(ctx.repo, "merge", "--ff-only", sha)
+    who = args.by or "merge"
+    note = f"ff-merged {branch}@{sha[:12]}" + (f"; {risk} accepted by {args.by} via --allow-risk" if risk != "T0" else "")
     if task["state"] == "review":
-        ctx.ledger.transition(args.task, "approved", actor="merge", note="gate passed, T0")
-    ctx.ledger.transition(args.task, "merged", actor="merge", note=f"ff-merged {branch}")
-    _print(args, {"ok": True, "risk": risk, "branch": branch}, f"merged {branch} (risk {risk})")
+        ctx.ledger.transition(args.task, "approved", actor=who, note=f"gate passed, {risk}")
+    ctx.ledger.transition(args.task, "merged", actor=who, note=note)
+    ctx.store.event("task.merged", task_id=args.task, actor=who, sha=sha, risk=risk, allow_risk=bool(args.allow_risk))
+    _print(args, {"ok": True, "risk": risk, "branch": branch, "sha": sha}, f"merged {sha[:12]} (risk {risk})")
     return OK
 
 

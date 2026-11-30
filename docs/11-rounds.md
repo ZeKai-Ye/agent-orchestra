@@ -2,7 +2,7 @@
 
 目标：**人只给三个信封**（跑几轮、多少预算、多少小时），机器自己完成"验收上一轮 → 研究并扩展 Later → 确认新 Later 可行 → 提拔一个进 Next → 干活"。
 
-这一版（v0.4.0）把这套流程做成了 `orchestra research`；`ROADMAP.md` 继续是给人看的叙事，机器队列在 `roadmap/items.jsonl`。
+命令是 `orchestra research`；`ROADMAP.md` 继续是给人看的叙事，机器队列在 `roadmap/items.jsonl`。
 
 ## 1. 两个介质，一条不变量
 
@@ -43,7 +43,9 @@
 | `scope-exists` | 每个 scope 路径或其父目录存在 | 条目指向还不存在的文件 |
 | `scope-free` | 不与当前 `next` 条目的 scope 重叠 | 两个条目会抢同一片路径 |
 
-`score = 0.4·runnable + 0.4·scope-exists + 0.2·scope-free`，`L` 尺寸 −0.1；**可行 = 前两项都过且 score ≥ 0.6**。不可行就绝不提拔——这是"确认新 later 可行"的落地方式，不是靠人读一遍。
+`score = 0.4·runnable + 0.4·scope-exists + 0.2·scope-free`，`L` 尺寸 −0.1；**可行 = 前两项都过且 score ≥ 0.6**。不可行就绝不提拔。
+
+提拔前还会在 base 上先跑一遍条目的 `accept` 命令：一个在动手之前就通过的判据证明不了任何工作。`[roadmap] require_red = true` 时直接拒绝提拔（本仓库开启），**模板默认是 `false`，只给警告**。`--allow-green` 可以显式跳过（用作回归守卫时）。
 
 ## 5. 人的控制面
 
@@ -65,18 +67,19 @@ python -m orchestra.cli --repo . research --rounds 3 --budget 6 --hours 2 `
   --intent I-0001 --agent-cmd "python my_agent.py --brief {brief}"
 ```
 
-## 7. 这一版没有做的（边界）
+## 7. 边界
 
-- **没有"研究 agent"**：它不会自己读代码提出新 Later；研究任务仍是 agent 的活，产出写进 `items.jsonl`（用 `roadmap add --origin research:round-N` 标记来源）。
-- **不并行**：一次只有一个 `next`，这是刻意的（避免抢占 scope，也让验收顺序确定）。
-- **不自动改 `ROADMAP.md` 叙事**：机器只动队列与 STATE.md，叙事由人合并，防止机器改写"为什么"。
-- **可行性是必要条件不是充分条件**：三查只看"跑得起来"，看不出"值不值得做"。价值排序仍要人（或后续用指标驱动）。
+- **不并行**：一次只有一个 `next`，刻意的（避免抢 scope，验收顺序确定）。
+- **不改 `ROADMAP.md` 叙事**：机器只动队列与 `STATE.md`，叙事由人合并。
+- **可行性是必要条件不是充分条件**：三查看不出"值不值得做"，也看不出判据是否有意义（§9 的 critic 补的就是这一块）。
+
+完整清单见 [00](00-limitations.md) C5、T5。
 
 ## 8. 测试
 
-`tests/test_roadmap.py` 15 例，覆盖：队列校验、重复 next 拒绝、不可行条目不提拔、一次只一个 next、验收必须绑定 merged 任务、验收命令失败不改状态、一轮 research 的完整流转、stop/budget 停止、上一轮先验收再提拔。全量 `Ran 80 tests ... OK`。
+`tests/test_roadmap.py`：队列校验、重复 next 拒绝、不可行条目不提拔、一次只一个 next、验收必须绑定 merged 任务、验收命令失败不改状态、一轮 research 的完整流转、stop/budget 停止、上一轮先验收再提拔。
 
-## 9. v0.4.1 增补：research 与 critic 两个交付物角色
+## 9. research 与 critic 两个交付物角色
 
 队列条目本身也有盲点：**三查看不出"判据是空的"**。一次实测里，`accept: python -c "print(1)"`、`scope: docs` 的条目拿了 1.0 分，完全可行——但它证明不了任何事。所以补两种任务角色，各自有门禁能读的交付物：
 
@@ -98,12 +101,12 @@ python -m orchestra.cli --repo . research --rounds 3 --budget 6 --hours 2 `
 
 ### 仍然是人的部分
 
-- 谁来做 critic：目前由编排者（人或调度脚本）创建 `--role critic --target ...` 的任务。自动为每个 `next` 条目配一个 critic 是下一步（需要先定义"够不够、换不换人"的成本规则）。
+- 谁来做 critic：引擎自动配对（§10），也可以人工 `critic pair`。
 - `confirmed` 只是记录，不等于通过：条目仍需 `roadmap accept`（merged 任务 + 判据）才能 `done`。
 - 反例质量取决于 critic 的能力；机制只保证"反驳一定有证据、一定有后果"。
-## 10. v0.4.2：critic 自动配对与轮换
+## 10. critic 自动配对与轮换
 
-上一节里 critic 还得靠人创建。现在由引擎自动配：
+critic 由引擎自动配：
 
 | 触发 | 规则 |
 | --- | --- |

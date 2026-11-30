@@ -19,6 +19,31 @@ merge = ["python -m unittest discover -s tests -t ."]
 
 [paths]
 protected = ["config/**", "ledger/**"]
+# T2 (human token required). This repository is its own control plane: an agent that can
+# edit the gate, the policy or the lease code can grade itself. config/orchestra.toml and
+# handles/** are always critical (built in); the rest is specific to self-hosting.
+critical = [
+  "src/orchestra/gates.py",
+  "src/orchestra/policy.py",
+  "src/orchestra/leases.py",
+  "src/orchestra/coord_git.py",
+  "src/orchestra/envscrub.py",
+  "src/orchestra/runner.py",
+  "src/orchestra/loop.py",
+  "src/orchestra/store.py",
+  "scripts/**",
+  "tools/agent_adapter.py",
+  ".gitignore",
+  # the grader: an agent that can edit the benchmark or its hidden tests can grade itself
+  "bench/**",
+  "src/orchestra/bench.py",
+  "src/orchestra/bench_probe.py",
+  "src/orchestra/usage.py",
+]
+
+[roadmap]
+# An accept command that already passes before any work cannot verify the work.
+require_red = true
 
 [domains.core]
 paths = ["src/orchestra", "tests", "docs", "examples", "README.md", "tools"]

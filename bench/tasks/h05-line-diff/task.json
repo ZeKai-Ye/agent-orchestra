@@ -1,0 +1,10 @@
+{
+  "id": "h05-line-diff",
+  "title": "Implement a minimal line diff",
+  "tier": "hard",
+  "kind": "feature",
+  "issue": "`linediff.diff(a, b)` must return a minimal edit script between two lists of lines as a list\nof `(op, line)` tuples, where `op` is `\"=\"` (kept), `\"-\"` (only in `a`) or `\"+\"` (only in `b`).\nRequirements:\n\n* applying the script reproduces both inputs: the `=`/`-` lines in order are `a`, the `=`/`+`\n  lines in order are `b`;\n* the script is minimal: the number of `=` entries equals the length of a longest common\n  subsequence of `a` and `b`;\n* within a changed region, deletions come before insertions;\n* it must handle 2,000-line inputs with a few hundred changes in well under two seconds on a\n  laptop (an O(n*m) table for 2,000 x 2,000 is too slow in pure Python);\n* `linediff.unified(a, b)` returns the script rendered one entry per line as `\" line\"`,\n  `\"-line\"`, `\"+line\"`.\n\nThe current module is a placeholder that marks everything as changed.\n",
+  "scope": [
+    "linediff"
+  ]
+}

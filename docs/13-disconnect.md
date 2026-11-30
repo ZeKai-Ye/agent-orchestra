@@ -57,7 +57,5 @@ python -m orchestra.cli --repo . task resume --task T-0007 --holder agent-7
 
 ## 5. 边界
 
-- **宽限期是本地时钟**：多机部署时以维护者机器的时钟为准（`reap` 在哪台跑就以哪台算）。
-- **`suspended` 不阻止别人读**：`read` 租约与 `status` 照常；只有写被冻结。
-- **没有"部分进度交接"**：`suspend` 只保留任务与死路记录，不保留 worktree；续上后从当前提交重新开始（worktree 每轮重置）。
-- **没有自动归因**：断线与"agent 主动放弃"在账簿里都可读（前者 `reason=lease_expired`，后者 `task return --reason ...`），但没有自动区分"网络问题 vs 模型卡住"。
+- `suspended` 不阻止别人读：`read` 租约与 `status` 照常，只有写被冻结。
+- 宽限期以跑 `reap` 的那台机器的时钟为准；不保留 worktree（续上后从当前提交重来）；不能自动区分"网络断了"和"模型卡住"。见 [00](00-limitations.md) D3、O4、O5。
