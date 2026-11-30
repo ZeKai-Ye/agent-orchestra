@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic stand-in for an agent, used by the loop dogfooding run (docs/10-loop.md).
+"""Deterministic stand-in for an agent, used by the loop dogfooding run (docs/04-loop.md §5).
 
 It is a test double, not a model: the subject of the experiment is the loop, not the
 quality of the edits. The two behaviours are deliberate:
@@ -9,7 +9,7 @@ quality of the edits. The two behaviours are deliberate:
   attempt 2+ reads brief.dead_approaches, learns that the previous attempt died on
              `scope_violation`, and does the real edit inside the lease.
 
-That is the feedback path of docs/09 in miniature: the desk hands out what already died.
+That is the dead-approaches feedback path (docs/02 §5) in miniature: the desk hands out what already died.
 """
 
 from __future__ import annotations
@@ -38,29 +38,6 @@ python -m orchestra.cli --repo . stop     # kill switch；下一轮不再领取�
 """
 
 
-PROPOSALS = """---
-title: Compare the two shortlisted merge queues and write an ADR
-accept: python -m unittest tests.test_roadmap
-scope: docs/06-references.md
-size: S
----
-
----
-title: Adopt the merge queue with the best latency data
-accept: python -c "print(1)"
-scope: docs
-size: S
----
-"""
-
-VERDICT = """---
-verdict: refuted
-target: {target}
-evidence: the acceptance command prints 1 and cannot fail, so it proves nothing
-reason: acceptance command is vacuous
----
-"""
-
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--brief", required=True)
@@ -68,24 +45,11 @@ def main() -> int:
 
     brief = json.loads(Path(args.brief).read_text(encoding="utf-8"))
     task = brief.get("task") or {}
-    role = task.get("role")
-    if role == "research":
-        out = Path("roadmap") / "proposals"
-        out.mkdir(parents=True, exist_ok=True)
-        (out / f"{task['id']}.md").write_text(PROPOSALS, encoding="utf-8")
-        print(f"research: wrote 2 proposals for {task['id']}")
-        return 0
-    if role == "critic":
-        out = Path("reviews")
-        out.mkdir(exist_ok=True)
-        (out / f"{task['id']}.md").write_text(VERDICT.format(target=task.get("target")), encoding="utf-8")
-        print(f"critic: refuted {task.get('target')}")
-        return 0
     lease = brief.get("lease_paths") or []
     dead = brief.get("dead_approaches") or []
 
     if not dead:
-        target = Path("docs/09-case-pequalnp.md")
+        target = Path("docs/04-loop.md")
         target.write_text(
             target.read_text(encoding="utf-8") + "\n<!-- attempt 1: wandered outside the lease -->\n",
             encoding="utf-8",

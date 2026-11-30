@@ -36,7 +36,7 @@ class MultidevTests(unittest.TestCase):
     def test_none_mode_conflicts_and_coordinated_modes_do_not(self):
         sc = self.scenarios["md06-wide"]
         none = M.Sim(sc, "none", 0, self.tester).run()
-        for mode in ("issue", "stack", "split"):
+        for mode in ("issue", "stack"):
             res = M.Sim(sc, mode, 0, self.tester).run()
             self.assertEqual(res["merge_conflicts"], 0, mode)
         self.assertGreater(none["merge_conflicts"] + none["text_conflicts"], 0)
@@ -77,7 +77,7 @@ class MultidevTests(unittest.TestCase):
 
     def test_git_board_matches_in_memory_board(self):
         sc = self.scenarios["md03-helper"]
-        for mode in ("issue", "stack", "split"):
+        for mode in ("issue", "stack"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as farm:
                 mem = M.Sim(sc, mode, 1, self.tester).run()
                 git = M.Sim(sc, mode, 1, self.tester, git_board_dir=Path(farm)).run()

@@ -77,17 +77,6 @@ class AcceptanceTests(AcceptanceCase):
         proc = cli(self.repo, "gate", "run", "--task", task["id"], "--stage", "impl", expect=1)
         self.assertIn("acceptance_digest", proc.stdout + proc.stderr)
 
-    def test_promote_turns_the_roadmap_accept_into_a_check(self):
-        cli(self.repo, "roadmap", "add", "--title", "do the thing", "--accept",
-            f"{PY} -c pass", "--scope", "src/core", expect=0)
-        cli(self.repo, "roadmap", "triage", expect=0)
-        promoted = json.loads(cli(self.repo, "roadmap", "promote", "--item", "R-0001", "--json", expect=0).stdout)
-        task = promoted["task"] if isinstance(promoted.get("task"), dict) else promoted
-        task_id = task["id"] if isinstance(task, dict) else str(task)
-        stored = json.loads((self.repo / "ledger" / "tasks" / f"{task_id}.json").read_text(encoding="utf-8"))
-        self.assertEqual(stored["acceptance"][0]["class"], "check")
-        self.assertIn("pass", stored["acceptance"][0]["criterion"])
-
     def _claimed(self, task_id: str) -> None:
         cli(self.repo, "task", "claim", "--task", task_id, "--holder", "agent-1", expect=0)
         cli(self.repo, "task", "transition", "--task", task_id, "--to", "in_progress", expect=0)

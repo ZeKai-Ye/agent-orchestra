@@ -2,7 +2,7 @@
 
 The loop owns the retry policy; the agent owns nothing but the diff. Each round is
 independently recoverable: kill the process at any point and the ledger plus the
-lease TTL are enough to resume. See docs/10-loop.md and ADR 0006.
+lease TTL are enough to resume. See docs/04-loop.md and ADR 0006.
 """
 
 from __future__ import annotations

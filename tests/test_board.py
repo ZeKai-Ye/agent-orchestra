@@ -1,6 +1,6 @@
-"""docs/17: the cross-machine coordination board, both cross-domain policies.
+"""docs/05: the cross-machine coordination board (issue mode, stack).
 
-Scenario ids (S-a ...) refer to docs/17 §5.1 and §7.1.
+Scenario ids (S-a ...) name the gaps in docs/05 §1 and the issue rules in docs/05 §3.
 """
 
 from __future__ import annotations
@@ -28,15 +28,14 @@ DOMAINS = {
 INTERFACES = ("src/shared/events.py",)
 
 
-def policy(mode: str) -> B.Policy:
+def policy(_mode: str = "issue") -> B.Policy:
     return B.Policy(domains={k: {"paths": v["paths"], "owners": v["owners"]} for k, v in DOMAINS.items()},
-                    interfaces=INTERFACES, mode=mode)
+                    interfaces=INTERFACES)
 
 
 class PolicyTests(unittest.TestCase):
     def setUp(self):
         self.issue = policy("issue")
-        self.split = policy("split")
 
     def new(self, data, pol, paths, author="alice", kind="task", title="t"):
         return B.create_task(data, pol, title=title, paths=paths, author=author, now=NOW, kind=kind)
@@ -206,82 +205,6 @@ class PolicyTests(unittest.TestCase):
         B.mark_gated(data, first["id"], "alice", "p1", NOW + 2)
         self.assertEqual(B.claim(data, pol, second["id"], "carol", NOW + 3)["stacked_on"], [first["id"]])
 
-    # -- split mode -----------------------------------------------------------------
-    def test_split_children_are_reserved_atomically(self):
-        data = B.new_board()
-        parent = self.new(data, self.split, ["src/shared/events.py", "src/billing/a.py", "src/notify/a.py"])
-        kids = B.split(data, self.split, parent["id"], [
-            {"title": "contract", "paths": ["src/shared/events.py"], "contract": True},
-            {"title": "billing", "paths": ["src/billing/a.py"]},
-            {"title": "notify", "paths": ["src/notify/a.py"]},
-        ], "alice", NOW)
-        self.assertEqual([k["kind"] for k in kids], ["contract", "child", "child"])
-        self.assertEqual(kids[1]["deps"], [kids[0]["id"]])
-        other = self.new(data, self.split, ["src/notify/a.py"], author="bob")
-        with self.assertRaises(B.BoardConflict):
-            B.claim(data, self.split, other["id"], "bob", NOW + 1)
-        with self.assertRaises(B.BoardConflict):     # children wait for the contract
-            B.claim(data, self.split, kids[2]["id"], "bob", NOW + 1)
-        B.claim(data, self.split, kids[0]["id"], "carol", NOW + 1)
-        B.release(data, kids[0]["id"], "carol", NOW + 2, done=True)
-        B.claim(data, self.split, kids[2]["id"], "bob", NOW + 3)
-
-    def test_split_fails_whole_when_one_child_is_taken(self):
-        data = B.new_board()
-        busy = self.new(data, self.split, ["src/notify/a.py"], author="bob")
-        B.claim(data, self.split, busy["id"], "bob", NOW)
-        parent = self.new(data, self.split, ["src/billing/a.py", "src/notify/a.py"])
-        with self.assertRaises(B.BoardConflict):
-            B.split(data, self.split, parent["id"], [
-                {"title": "billing", "paths": ["src/billing/a.py"]},
-                {"title": "notify", "paths": ["src/notify/a.py"]},
-            ], "alice", NOW + 1)
-        self.assertEqual(len(data["tasks"]), 2, "no child was created")
-        self.assertNotIn("T-0003", data["reservations"])
-
-    def test_split_rejects_interface_files_outside_a_contract(self):
-        data = B.new_board()
-        parent = self.new(data, self.split, ["src/shared/events.py", "src/billing/a.py"])
-        with self.assertRaises(B.BoardRefused) as ctx:
-            B.split(data, self.split, parent["id"], [
-                {"title": "x", "paths": ["src/shared/events.py"]},
-                {"title": "y", "paths": ["src/billing/a.py"]},
-            ], "alice", NOW)
-        self.assertEqual(ctx.exception.reason, "interface_in_child")
-
-    def test_cross_domain_claim_needs_a_grant_in_split_mode(self):
-        data = B.new_board()
-        t = self.new(data, self.split, ["src/billing/a.py", "src/notify/a.py"])
-        with self.assertRaises(B.BoardRefused) as ctx:
-            B.claim(data, self.split, t["id"], "alice", NOW)
-        self.assertEqual(ctx.exception.reason, "needs_grant:notify")
-        data["grants"]["G-0001"] = {"id": "G-0001", **B.grant_payload(t["id"], "alice", "notify", ["src/notify/a.py"], 3, NOW + 100),
-                                    "signer": "bob", "signature": "x", "used": False}
-        res = B.claim(data, self.split, t["id"], "alice", NOW)
-        self.assertEqual(res["grants"], ["G-0001"])
-        self.assertTrue(data["grants"]["G-0001"]["used"])
-        within = B.check_merge(data, self.split, t["id"], ["src/billing/a.py", "src/notify/a.py"], "alice", "p")
-        self.assertEqual([n["why"] for n in within["needs"]], ["author"])
-
-    def test_diff_beyond_the_grant_needs_the_owner(self):
-        data = B.new_board()
-        t = self.new(data, self.split, ["src/billing/a.py", "src/notify"])
-        data["grants"]["G-0001"] = {"id": "G-0001", **B.grant_payload(t["id"], "alice", "notify", ["src/notify"], 1, NOW + 100),
-                                    "signer": "bob", "signature": "x", "used": False}
-        B.claim(data, self.split, t["id"], "alice", NOW)
-        verdict = B.check_merge(data, self.split, t["id"], ["src/billing/a.py", "src/notify/a.py", "src/notify/b.py"], "alice", "p")
-        self.assertEqual([n["why"] for n in verdict["needs"]], ["author", "owner"])
-
-    def test_used_grant_cannot_be_reused(self):
-        data = B.new_board()
-        t = self.new(data, self.split, ["src/billing/a.py", "src/notify/a.py"])
-        data["grants"]["G-0001"] = {"id": "G-0001", **B.grant_payload(t["id"], "alice", "notify", ["src/notify/a.py"], 3, NOW + 100),
-                                    "signer": "bob", "signature": "x", "used": False}
-        B.claim(data, self.split, t["id"], "alice", NOW)
-        B.release(data, t["id"], "alice", NOW + 1, done=False)
-        with self.assertRaises(B.BoardRefused):
-            B.claim(data, self.split, t["id"], "alice", NOW + 2)
-
 
 def _git(cwd, *args):
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
@@ -393,18 +316,6 @@ class SignatureTests(unittest.TestCase):
             B.add_approval(data, self.base, task=t["id"], subject="p", signer="bob",
                            signature=B.ssh_sign(self.keys["alice"], B.APPROVAL_NS,
                                                 B.canonical(B.approval_payload(t["id"], "p", "bob"))), now=NOW)
-
-    def test_grant_must_be_signed_by_an_owner(self):
-        pol = policy("split")
-        data = B.new_board()
-        t = B.create_task(data, pol, title="t", paths=["src/billing/a.py", "src/notify/a.py"], author="alice", now=NOW)
-        payload = B.grant_payload(t["id"], "alice", "notify", ["src/notify/a.py"], 3, NOW + 100)
-        with self.assertRaises(B.BoardRefused):
-            B.add_grant(data, pol, self.base, payload=payload, signer="alice",
-                        signature=B.ssh_sign(self.keys["alice"], B.GRANT_NS, B.canonical(payload)))
-        B.add_grant(data, pol, self.base, payload=payload, signer="bob",
-                    signature=B.ssh_sign(self.keys["bob"], B.GRANT_NS, B.canonical(payload)))
-        B.claim(data, pol, t["id"], "alice", NOW)
 
 
 if __name__ == "__main__":

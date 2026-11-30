@@ -1,8 +1,8 @@
 """Handle registry: one SSH public key per human/agent handle.
 
-A handle exists so a claim can be *verified*, not merely asserted: `handles/<handle>.pub`
-is turned into a git allowed_signers file, and every claim commit must carry a signature
-from that key. Revocation is deleting the file (docs/12-join.md).
+A handle exists so a signature can be *verified*, not merely asserted: board approvals
+(`board approve`) are checked with `ssh-keygen -Y verify` against `handles/<handle>.pub`.
+Revocation is deleting the file (docs/03 §3).
 """
 
 from __future__ import annotations
@@ -32,10 +32,6 @@ def register(repo: Path, handle: str, public_key: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text + "\n", encoding="utf-8")
     return path
-
-
-def exists(repo: Path, handle: str) -> bool:
-    return path_for(repo, handle).exists()
 
 
 def list_handles(repo: Path) -> list[str]:

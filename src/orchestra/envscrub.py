@@ -3,7 +3,7 @@
 Used for the agent process *and* for gate commands: a gate runs the tests the agent just
 wrote, so an unscrubbed gate is a way around an unscrubbed agent (2026-11-29 review, #4).
 This is hygiene, not a sandbox: a worker running as the same OS user can still read files
-that user can read. See docs/04 section "trust boundary".
+that user can read. See docs/03 §4.1 (trust boundary).
 """
 
 from __future__ import annotations

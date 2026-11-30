@@ -9,20 +9,11 @@ max_ttl = 28800
 [scheduler]
 # Admission control: claims are refused once WIP reaches this number.
 wip_limit = 16
-research_share = 0.10
 # Per holder: how many tasks one agent/loop may hold at once, and how long it is
 # barred from a task it handed back as out_of_time/other (anti-thrash).
 per_holder_limit = 2
 cooldown_minutes = 30
 resume_grace_minutes = 120   # a disconnected agent may still resume its task inside this window
-
-[critic]
-# Every item that enters the queue gets one adversarial reviewer. A reviewer whose
-# last two verdicts were `confirmed` is rotated out (docs/11 section 10).
-pool = ["critic-a", "critic-b"]
-max_confirm_streak = 2
-required_sizes = ["S", "M", "L"]
-scope = ["reviews"]
 
 [budget]
 # Cost charged to every claim, in whatever unit your envelopes use (agent-hours,
@@ -43,10 +34,12 @@ protected = ["config/**", "ledger/**"]
 # code that decides whether other code is allowed in.
 critical = []
 
-[roadmap]
-# true: refuse to promote an item whose accept command already passes on the base
-# (it cannot tell done from not-done). false: promote with a warning.
-require_red = false
+[coordination]
+# Several developers sharing one origin (refs/orchestra/board, docs/05). Cross-domain work
+# is published as an issue that blocks only the paths it declares; with stack = true, work
+# blocked by an issue whose change already passed its gate may build on top of it.
+stack = true
+issue_max_block = 86400      # seconds; must exceed the longest approval round trip
 
 # ---------------------------------------------------------------------------
 # Domains: one cut used for ownership, lease scope and CI shards. Keeping the

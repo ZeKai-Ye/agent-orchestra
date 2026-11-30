@@ -170,10 +170,6 @@ def _detail(kind: str, payload: dict) -> str:
     if kind in ("lease.acquired", "lease.released"):
         paths = payload.get("paths") or []
         return ", ".join(paths) if paths else str(payload.get("reason", ""))
-    if kind == "review.applied":
-        return str(payload.get("verdict", ""))
-    if kind == "roadmap.promoted":
-        return str(payload.get("item", ""))
     return ""
 
 

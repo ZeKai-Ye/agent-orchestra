@@ -5,7 +5,7 @@
 .DESCRIPTION
     Starts N independent `orchestra loop` supervisors in the background, each with
     its own holder name and its own agent process. The ledger, the SQLite lease
-    file and the git claims are the only things they share; a worker that dies
+    file are the only things they share; a worker that dies
     takes nothing else down.
 
     Every worker calls scripts/agent_run.py, which turns the task brief into a
