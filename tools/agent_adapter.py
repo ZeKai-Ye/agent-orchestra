@@ -2,7 +2,7 @@
 """Reference adapter: drive one CLI agent through an orchestrator task brief.
 
 This file is deliberately outside the package: adapters may only use the CLI, never
-``import orchestra.*`` (docs/08 section 3.3). Copy it into your own repository and
+``import orchestra.*`` (docs/08 §2.5). Copy it into your own repository and
 change ``--agent-cmd``.
 
 Contract

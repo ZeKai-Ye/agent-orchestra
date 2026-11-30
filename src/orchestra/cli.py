@@ -15,16 +15,12 @@ from pathlib import Path
 
 from . import __version__
 from .clock import clock_from_env
-from . import coord_git
-from .coord_git import ClaimConflict as GitClaimConflict, CoordError as GitCoordError
 from .handles import HandleError
 from . import handles as handle_registry
-from .critic import pair as pair_critic, status as critic_status
 from .gates import GateError, changed_files, diff_text, git, merge_base, resolve_base, run_gate
 from .leases import LeaseConflict, LeaseError, LeaseManager
 from .ledger import DEAD_REASONS, LedgerError, StateError, TaskLedger
 from .loop import run_loop
-from .research import run_research
 from .policy import (
     AdmissionError,
     ApprovalError,
@@ -36,17 +32,6 @@ from .policy import (
     read_key,
     verify,
     write_default_config,
-)
-from .roadmap import (
-    RoadmapError,
-    apply_verdict,
-    import_proposals,
-    accept_item,
-    create as roadmap_create,
-    load as roadmap_load,
-    promote_item,
-    triage_all,
-    validate as roadmap_validate,
 )
 from .store import Store
 from .bench import BenchError
@@ -165,8 +150,6 @@ def cmd_task_new(ctx: Ctx) -> int:
         deps=args.dep or (),
         failure_signature=args.failure_signature,
         task_id=args.id,
-        roadmap=args.roadmap,
-        target=args.target,
         acceptance=args.acceptance or (),
     )
     _print(
@@ -517,8 +500,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-attempts", type=int, default=3)
     p.add_argument("--dep", nargs="*", default=None)
     p.add_argument("--failure-signature", default="")
-    p.add_argument("--roadmap", default=None)
-    p.add_argument("--target", default=None, help="the task or roadmap item this task is about")
     p.add_argument("--id", default=None)
     p.add_argument(
         "--acceptance",
@@ -658,58 +639,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--worktree", default=None, help="diff this worktree while the ledger stays in --repo")
     p.set_defaults(handler=cmd_gate_run)
 
-    roadmap = add("roadmap", lambda ctx: USAGE, "the machine queue behind ROADMAP.md")
-    roadmap_sub = roadmap.add_subparsers(dest="sub", required=True)
-
-    p = roadmap_sub.add_parser("import", help="turn a research task's proposals into later items")
-    p.add_argument("--task", required=True)
-    p.add_argument("--from", dest="source", default=None, help="read the proposal file from this tree (e.g. a worktree)")
-    p.set_defaults(handler=cmd_roadmap_import)
-
-    p = roadmap_sub.add_parser("list", help="list items")
-    p.add_argument("--status", default=None, choices=["later", "next", "done", "dropped"])
-    p.set_defaults(handler=cmd_roadmap_list)
-
-    p = roadmap_sub.add_parser("check", help="validate the queue (one next item, ids, shapes)")
-    p.set_defaults(handler=cmd_roadmap_check)
-
-    p = roadmap_sub.add_parser("add", help="append an item")
-    p.add_argument("--title", required=True)
-    p.add_argument("--accept", required=True, help="the command that decides it is done")
-    p.add_argument("--scope", nargs="+", required=True)
-    p.add_argument("--size", default="S", choices=["S", "M", "L"])
-    p.add_argument("--status", default="later", choices=["later", "next", "done", "dropped"])
-    p.add_argument("--origin", default="human")
-    p.set_defaults(handler=cmd_roadmap_add)
-
-    p = roadmap_sub.add_parser("triage", help="cheap feasibility on every later item")
-    p.set_defaults(handler=cmd_roadmap_triage)
-
-    p = roadmap_sub.add_parser("accept", help="mark an item done (needs a merged task + its acceptance command)")
-    p.add_argument("--item", required=True)
-    p.set_defaults(handler=cmd_roadmap_accept)
-
-    p = roadmap_sub.add_parser("promote", help="move one feasible later item to next and create its task")
-    p.add_argument("--item", required=True)
-    p.add_argument("--intent", default=None)
-    p.add_argument("--role", default="patch")
-    p.add_argument("--allow-green", action="store_true",
-                   help="promote even though accept already passes on the base (a regression guard)")
-    p.set_defaults(handler=cmd_roadmap_promote)
-
-    critic = add("critic", lambda ctx: USAGE, "adversarial reviewers")
-    critic_sub = critic.add_subparsers(dest="sub", required=True)
-
-    p = critic_sub.add_parser("pair", help="create one critic task for a task or item")
-    p.add_argument("--target", required=True, help="T-0000 or R-0000")
-    p.add_argument("--size", default="S", choices=["S", "M", "L"])
-    p.add_argument("--intent", default=None)
-    p.add_argument("--title", default=None)
-    p.set_defaults(handler=cmd_critic_pair)
-
-    p = critic_sub.add_parser("status", help="pool, confirm streaks and open critic tasks")
-    p.set_defaults(handler=cmd_critic_status)
-
     handle = add("handle", lambda ctx: USAGE, "handle registry (one SSH key per handle)")
     handle_sub = handle.add_subparsers(dest="sub", required=True)
     p = handle_sub.add_parser("add", help="register a handle's public key")
@@ -719,53 +648,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = handle_sub.add_parser("list", help="list registered handles")
     p.set_defaults(handler=cmd_handle_list)
 
-    claim = add("claim", cmd_claim, "take a git-native claim on a task (refs/claims/<task>)")
-    claim.add_argument("--task", required=True)
-    claim.add_argument("--handle", required=True)
-    claim.add_argument("--ttl", type=int, default=None)
-    claim.add_argument("--base", default=None)
-    claim.add_argument("--sign-key", default=None, help="private key used to sign the claim commit")
-    claim.add_argument("--allow-unsigned", action="store_true")
-
-    beat = add("beat", cmd_beat, "renew a claim")
-    beat.add_argument("--task", required=True)
-    beat.add_argument("--handle", required=True)
-    beat.add_argument("--ttl", type=int, default=None)
-    beat.add_argument("--sign-key", default=None)
-
-    release = add("release", cmd_release, "release a claim (optionally with a reason)")
-    release.add_argument("--task", required=True)
-    release.add_argument("--handle", required=True)
-    release.add_argument("--reason", default=None, choices=list(DEAD_REASONS))
-    release.add_argument("--note", default="")
-    release.add_argument("--sign-key", default=None, help="proves you hold the handle's key")
-    release.add_argument("--allow-unsigned", action="store_true")
-    beat.add_argument("--allow-unsigned", action="store_true")
-
-    reap = add("reap", cmd_reap, "delete expired (and forged) claims (run from a scheduled job)")
-    reap.add_argument("--dry-run", action="store_true")
-    reap.add_argument("--allow-unsigned", action="store_true", help="do not delete unsigned claims")
-
     merge = add("merge", cmd_merge, "poll one task: gate it and fast-forward T0 work")
     merge.add_argument("--task", required=True)
     merge.add_argument("--dry-run", action="store_true")
     merge.add_argument("--allow-risk", action="store_true", help="merge T1/T2 as well (humans only)")
-    merge.add_argument("--allow-unsigned", action="store_true", help="honour unsigned claims (local dev)")
     merge.add_argument("--by", default=None, help="the human accepting a T1/T2 merge (required with --allow-risk)")
-    review = add("review", cmd_review, "apply a critic task's verdict (a refutation blocks a conclusion)")
-    review.add_argument("--task", required=True)
-    review.add_argument("--from", dest="source", default=None)
-
-    research = add("research", cmd_research, "one round: accept, triage, promote, work (honours rounds/budget/hours)")
-    research.add_argument("--rounds", type=int, default=1)
-    research.add_argument("--budget", type=float, default=None, help="round budget; 1 unit per round")
-    research.add_argument("--hours", type=float, default=None, help="wall-clock budget for the whole run")
-    research.add_argument("--intent", default=None)
-    research.add_argument("--agent-cmd", default=None)
-    research.add_argument("--agent-env", nargs="*", default=None)
-    research.add_argument("--holder", default="research")
-    research.add_argument("--idle-sleep", type=float, default=0.0)
-    research.add_argument("--stop-file", default=None)
     approval = add("approval", lambda ctx: USAGE, "human approval tokens")
     approval_sub = approval.add_subparsers(dest="sub", required=True)
 
@@ -810,7 +697,7 @@ def build_parser() -> argparse.ArgumentParser:
     resume = add("resume", cmd_resume, "remove the kill-switch file")
     resume.add_argument("--file", default=None)
 
-    bench = add("bench", lambda ctx: USAGE, "benchmark configurations against hidden tests (docs/16-bench.md)")
+    bench = add("bench", lambda ctx: USAGE, "benchmark configurations against hidden tests (docs/06-bench.md)")
     bench_sub = bench.add_subparsers(dest="sub", required=True)
 
     def bench_common(node, tasks: bool = True) -> None:
@@ -854,11 +741,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None)
     p.set_defaults(handler=cmd_bench_compare)
 
-    p = bench_sub.add_parser("multidev", help="several developers sharing a trunk: compare cross-domain policies (docs/17)")
+    p = bench_sub.add_parser("multidev", help="several developers sharing a trunk: compare coordination modes (docs/06 §6)")
     p.add_argument("action", choices=["run", "validate"])
     p.add_argument("--scenarios", default=None, help="scenario directory (default: <repo>/bench/multidev)")
     p.add_argument("--scenario", action="append", default=None, help="only this scenario (repeatable)")
-    p.add_argument("--mode", action="append", default=None, choices=["none", "ghflow", "issue", "stack", "split"])
+    p.add_argument("--mode", action="append", default=None, choices=["none", "ghflow", "issue", "stack"])
     p.add_argument("--seeds", type=int, default=10)
     p.add_argument("--resolve-error", type=float, default=None,
                    help="probability that a rework resolves someone else's change wrongly (default 0.3)")
@@ -867,15 +754,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None, help="results directory (default: <repo>/ledger/bench)")
     p.set_defaults(handler=cmd_bench_multidev)
 
-    # -- cross-machine board (docs/17) ------------------------------------------
-    board = add("board", lambda ctx: USAGE, "cross-machine coordination board on refs/orchestra/board (docs/17)")
+    # -- cross-machine board (docs/05) ------------------------------------------
+    board = add("board", lambda ctx: USAGE, "cross-machine coordination board on refs/orchestra/board (docs/05)")
     board_sub = board.add_subparsers(dest="sub", required=True)
 
     def board_common(node) -> None:
         node.add_argument("--remote", default="origin")
-        node.add_argument("--mode", default=None, choices=["issue", "split"], help="override [coordination] cross_domain")
 
-    p = board_sub.add_parser("show", help="print the board (tasks, live reservations, grants)")
+    p = board_sub.add_parser("show", help="print the board (tasks, live reservations, approvals)")
     board_common(p)
     p.set_defaults(handler=cmd_board_show)
     p = board_sub.add_parser("new", help="create a task (or, with --issue, a cross-domain issue) with a board-wide id")
@@ -910,23 +796,6 @@ def build_parser() -> argparse.ArgumentParser:
     p = board_sub.add_parser("reap", help="drop expired reservations")
     board_common(p)
     p.set_defaults(handler=cmd_board_reap)
-    p = board_sub.add_parser("split", help="split a cross-domain task: contract + one child per domain (split mode)")
-    board_common(p)
-    p.add_argument("--task", required=True)
-    p.add_argument("--author", required=True)
-    p.add_argument("--child", action="append", required=True,
-                   help='"title|path,path[|contract]" (repeatable)')
-    p.set_defaults(handler=cmd_board_split)
-    p = board_sub.add_parser("grant", help="as a domain owner, let someone change some of your files for one task (split mode)")
-    board_common(p)
-    p.add_argument("--task", required=True)
-    p.add_argument("--grantee", required=True)
-    p.add_argument("--domain", required=True)
-    p.add_argument("--paths", nargs="+", required=True)
-    p.add_argument("--max-files", type=int, default=None)
-    p.add_argument("--signer", required=True)
-    p.add_argument("--sign-key", required=True)
-    p.set_defaults(handler=cmd_board_grant)
     p = board_sub.add_parser("approve", help="sign your approval of a change (bound to its patch-id)")
     board_common(p)
     p.add_argument("--task", required=True)
@@ -979,10 +848,7 @@ def main(argv: list[str] | None = None) -> int:
     ctx = Ctx(args)
     try:
         return int(args.handler(ctx))
-    except GitClaimConflict as exc:
-        print(f"claim conflict: {exc}", file=sys.stderr)
-        return CONFLICT
-    except (GitCoordError, HandleError) as exc:
+    except HandleError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return FAIL
     except AdmissionError as exc:
@@ -998,7 +864,7 @@ def main(argv: list[str] | None = None) -> int:
     except (GateError, OSError) as exc:
         print(f"infrastructure fault (not a verdict): {exc}", file=sys.stderr)
         return FAULT
-    except (LedgerError, StateError, LeaseError, PolicyError, RoadmapError, BenchError) as exc:
+    except (LedgerError, StateError, LeaseError, PolicyError, BenchError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return FAIL
     except subprocess.CalledProcessError as exc:  # pragma: no cover - defensive
@@ -1165,8 +1031,7 @@ def cmd_bench_multidev(ctx: Ctx) -> int:
             "modes": modes, "git_board": args.git_board,
             "resolve_error": multidev.RESOLVE_ERROR if args.resolve_error is None else args.resolve_error,
             "constants": {k: getattr(multidev, k) for k in ("TICK", "LIMIT_HOURS", "MAX_REWORK", "REWORK_FACTOR",
-                                                              "MIN_REVIEW_MINUTES", "MINUTES_PER_LINE",
-                                                              "GRANT_MINUTES_BASE", "GRANT_MINUTES_PER_FILE")}}
+                                                              "MIN_REVIEW_MINUTES", "MINUTES_PER_LINE")}}
     out = Path(args.out) if args.out else ctx.repo / "ledger" / "bench"
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{run_id}.json").write_text(json.dumps({"meta": meta, **result}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -1174,7 +1039,7 @@ def cmd_bench_multidev(ctx: Ctx) -> int:
     (out / f"{run_id}.md").write_text(markdown, encoding="utf-8")
     with (out / "history.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"run_id": run_id, "kind": "multidev", "when": when, "label": args.label,
-                                 "digest": meta["digest"], "decision": result["summary"]["decision"],
+                                 "digest": meta["digest"],
                                  "versus_baseline": {m: v["beats"] for m, v in (result["summary"]["versus_baseline"] or {}).items()}}) + "\n")
     if args.json:
         _print(args, {"meta": meta, "summary": result["summary"], "files": [str(out / f"{run_id}.json")]})
@@ -1185,14 +1050,14 @@ def cmd_bench_multidev(ctx: Ctx) -> int:
 
 
 # --------------------------------------------------------------------------
-# board (docs/17)
+# board (docs/05)
 # --------------------------------------------------------------------------
 def _board(ctx: Ctx):
     from . import board as B
 
     if ctx.config is None:
         raise PolicyError(f"no config/orchestra.toml under {ctx.repo}")
-    return B, B.Board(ctx.repo, remote=ctx.args.remote), B.Policy.from_config(ctx.config, ctx.args.mode)
+    return B, B.Board(ctx.repo, remote=ctx.args.remote), B.Policy.from_config(ctx.config)
 
 
 def _board_call(ctx: Ctx, fn, text) -> int:
@@ -1269,31 +1134,6 @@ def cmd_board_reap(ctx: Ctx) -> int:
     B, _, _ = _board(ctx)
     return _board_call(ctx, lambda d: {"reaped": B.reap(d, ctx.clock.now())},
                        lambda r: "\n".join(f"{x['task']}\t{x['holder']}\t{x['reason']}" for x in r["reaped"]) or "(nothing expired)")
-
-
-def cmd_board_split(ctx: Ctx) -> int:
-    B, _, policy = _board(ctx)
-    a = ctx.args
-    children = []
-    for spec in a.child:
-        parts = spec.split("|")
-        if len(parts) < 2:
-            raise PolicyError(f"--child {spec!r}: expected 'title|path,path[|contract]'")
-        children.append({"title": parts[0], "paths": [p for p in parts[1].split(",") if p],
-                         "contract": len(parts) > 2 and parts[2] == "contract"})
-    return _board_call(ctx, lambda d: {"children": B.split(d, policy, a.task, children, a.author, ctx.clock.now())},
-                       lambda r: "\n".join(f"{c['id']}\t{c['kind']}\t{','.join(c['domains'])}\tdeps={','.join(c['deps'])}" for c in r["children"]))
-
-
-def cmd_board_grant(ctx: Ctx) -> int:
-    B, _, policy = _board(ctx)
-    a = ctx.args
-    payload = B.grant_payload(a.task, a.grantee, a.domain, a.paths,
-                              a.max_files if a.max_files is not None else policy.grant_max_files,
-                              ctx.clock.now() + policy.grant_ttl)
-    signature = B.ssh_sign(a.sign_key, B.GRANT_NS, B.canonical(payload))
-    return _board_call(ctx, lambda d: B.add_grant(d, policy, ctx.repo, payload=payload, signer=a.signer, signature=signature),
-                       lambda g: f"{g['id']}: {a.grantee} may change {' '.join(g['paths'])} for {a.task}")
 
 
 def cmd_board_approve(ctx: Ctx) -> int:
@@ -1400,161 +1240,8 @@ def cmd_bench_compare(ctx: Ctx) -> int:
 
 
 # --------------------------------------------------------------------------
-# roadmap queue / research rounds
+# merge / handle registry
 # --------------------------------------------------------------------------
-def cmd_roadmap_list(ctx: Ctx) -> int:
-    items = roadmap_load(ctx.repo)
-    if ctx.args.status:
-        items = [item for item in items if item.get("status") == ctx.args.status]
-    rows = [
-        f"{item['id']}\t{item.get('status')}\t{item.get('size')}\t{item.get('title')}\t[{','.join(item.get('scope', []))}]"
-        for item in items
-    ]
-    _print(ctx.args, {"items": items}, "\n".join(rows) or "(empty queue)")
-    return OK
-
-
-def cmd_roadmap_check(ctx: Ctx) -> int:
-    items = roadmap_load(ctx.repo)
-    problems: list[str] = []
-    seen: set[str] = set()
-    for item in items:
-        problems += [f"{item.get('id')}: {problem}" for problem in roadmap_validate(item)]
-        if item.get("id") in seen:
-            problems.append(f"duplicate id {item.get('id')}")
-        seen.add(item.get("id"))
-    pending = [item["id"] for item in items if item.get("status") == "next"]
-    if len(pending) > 1:
-        problems.append(f"more than one next item: {', '.join(pending)}")
-    _print(ctx.args, {"items": len(items), "problems": problems}, "ok" if not problems else "\n".join(problems))
-    if problems:
-        raise RoadmapError(f"{len(problems)} queue problem(s)")
-    return OK
-
-
-def cmd_roadmap_add(ctx: Ctx) -> int:
-    args = ctx.args
-    item = roadmap_create(
-        ctx.repo,
-        title=args.title,
-        accept=args.accept,
-        scope=args.scope,
-        size=args.size,
-        status=args.status,
-        origin=args.origin,
-    )
-    _print(args, item, f"{item['id']}\t{item['status']}\t{item['title']}")
-    return OK
-
-
-def cmd_roadmap_triage(ctx: Ctx) -> int:
-    results = triage_all(ctx.repo)
-    rows = [
-        f"{entry['id']}\t{entry['score']}\t{'feasible' if entry['feasible'] else 'blocked'}\t{entry['title']}"
-        for entry in results
-    ]
-    _print(ctx.args, {"triage": results}, "\n".join(rows) or "(no later items)")
-    return OK
-
-
-def cmd_roadmap_accept(ctx: Ctx) -> int:
-    result = accept_item(ctx, ctx.args.item)
-    _print(ctx.args, result, f"{result['item']['id']} accepted as done ({', '.join(result['tasks'])})")
-    return OK
-
-
-def cmd_roadmap_promote(ctx: Ctx) -> int:
-    args = ctx.args
-    result = promote_item(ctx, args.item, intent=args.intent, role=args.role, allow_green=args.allow_green)
-    for warning in (result.get("feasibility") or {}).get("warnings", []):
-        print(f"warning: {warning}", file=sys.stderr)
-    _print(args, result, f"{args.item} -> next, task {result['task']['id']}")
-    return OK
-
-
-def cmd_research(ctx: Ctx) -> int:
-    args = ctx.args
-    command = split_command(args.agent_cmd) if args.agent_cmd else None
-    summary = run_research(
-        ctx,
-        rounds=args.rounds,
-        budget=args.budget,
-        hours=args.hours,
-        intent=args.intent,
-        agent_command=command,
-        env_extra=_agent_env(args.agent_env),
-        holder=args.holder,
-        stop_file=Path(args.stop_file) if args.stop_file else None,
-        idle_sleep=args.idle_sleep,
-        log=(lambda message: None) if args.json else print,
-    )
-    text = (
-        f"rounds={len(summary['rounds'])} done={summary['done'] or '-'} "
-        f"promoted={summary['promoted'] or '-'} elapsed={summary['elapsed']}s"
-    )
-    if summary["stopped_reason"]:
-        text += f" stopped={summary['stopped_reason']}"
-    _print(args, summary, text)
-    return FAIL if summary["needs_human"] else OK
-
-
-def cmd_roadmap_import(ctx: Ctx) -> int:
-    args = ctx.args
-    result = import_proposals(ctx, args.task, root=args.source)[0]
-    created, rejected = result["created"], result["rejected"]
-    text = f"imported {len(created)} item(s), rejected {len(rejected)}"
-    if created:
-        text += ": " + ", ".join(item["id"] for item in created)
-    _print(args, result, text)
-    return OK if created else FAIL
-
-
-def cmd_review(ctx: Ctx) -> int:
-    args = ctx.args
-    result = apply_verdict(ctx, args.task, root=args.source)
-    applied = result["applied"]
-    text = f"{result['verdict']} applied to {result['target']}"
-    if isinstance(applied, dict) and "status" in applied:
-        text += f" -> {applied['status']}"
-    _print(args, result, text)
-    return OK
-
-
-def cmd_critic_pair(ctx: Ctx) -> int:
-    args = ctx.args
-    result = pair_critic(ctx, target=args.target, size=args.size, intent=args.intent, title=args.title)
-    if result.get("paired"):
-        _print(args, result, f"critic {result['task']['id']} -> {args.target} ({result['holder']})")
-        return OK
-    _print(args, result, f"no critic paired: {result.get('reason')}")
-    return FAIL
-
-
-def cmd_critic_status(ctx: Ctx) -> int:
-    payload = critic_status(ctx)
-    rows = [f"{row['holder']}\tstreak={row['confirm_streak']}\tlast={row['last_verdict']}" for row in payload["pool"]]
-    rows += [f"open\t{entry['task']}\t{entry['target']}\t{entry['state']}" for entry in payload["open_critics"]]
-    _print(ctx.args, payload, "\n".join(rows) or "(no critics)")
-    return OK
-
-
-# --------------------------------------------------------------------------
-# git-native coordination: claim / beat / release / reap / merge / handle
-# --------------------------------------------------------------------------
-def _claim_record(ctx, task_id: str, handle: str, ttl: int, base: str | None) -> dict:
-    task = ctx.ledger.load(task_id)
-    now = ctx.clock.now()
-    return {
-        "task": task_id,
-        "handle": handle,
-        "paths": task["paths"],
-        "base": base or "main",
-        "started_at": int(now),
-        "expires_at": int(now + ttl),
-        "ttl": int(ttl),
-    }
-
-
 def cmd_handle_add(ctx: Ctx) -> int:
     args = ctx.args
     key = Path(args.key).read_text(encoding="utf-8") if Path(args.key).exists() else args.key
@@ -1569,124 +1256,11 @@ def cmd_handle_list(ctx: Ctx) -> int:
     return OK
 
 
-TERMINAL_FOR_CLAIMS = ("merged", "abandoned", "quarantined", "escalated")
-
-
-def _claim_ttl(ctx: Ctx, requested) -> int:
-    ttl = int(requested or (ctx.config.lease_ttl() if ctx.config else coord_git.DEFAULT_TTL))
-    cap = ctx.config.max_ttl() if ctx.config else 28800
-    if ttl <= 0 or ttl > cap:
-        raise LedgerError(f"ttl {ttl}s is outside 1..{cap}s (lease.max_ttl)")
-    return ttl
-
-
-def cmd_claim(ctx: Ctx) -> int:
-    args = ctx.args
-    verify = not args.allow_unsigned
-    if not handle_registry.exists(ctx.repo, args.handle):
-        raise LedgerError(f"handle {args.handle!r} is not registered: add handles/{args.handle}.pub first")
-    if args.sign_key is None and verify:
-        raise LedgerError("a claim must be signed: pass --sign-key <private key> (or --allow-unsigned for local dev)")
-    task = ctx.ledger.load(args.task)
-    if task["state"] in TERMINAL_FOR_CLAIMS:
-        raise LedgerError(f"{args.task} is {task['state']}: it cannot be claimed")
-    ttl = _claim_ttl(ctx, args.ttl)
-    claims = coord_git.fetch_claims(ctx.repo)
-    if args.task in claims:
-        record = coord_git.read_claim(ctx.repo, args.task, claims[args.task])
-        raise coord_git.ClaimConflict(
-            f"{args.task} is claimed by {record.get('handle')} until {record.get('expires_at')}"
-        )
-    # Count only claims really signed by this handle: forged ones must not lock a handle out.
-    mine = [t for t, sha in claims.items()
-            if coord_git.read_claim(ctx.repo, t, sha).get("handle") == args.handle
-            and (not verify or coord_git.is_verified(ctx.repo, t, sha))]
-    limit = ctx.config.per_holder_limit() if ctx.config else 2
-    if limit > 0 and len(mine) >= limit:
-        raise AdmissionError(f"{args.handle} already holds {len(mine)} claim(s) (limit {limit})",
-                            {"reason": "holder_limit", "held": len(mine), "limit": limit})
-    record = _claim_record(ctx, args.task, args.handle, ttl, args.base)
-    sha = coord_git.claim_commit(ctx.repo, record, args.sign_key)
-    if args.sign_key:
-        coord_git.verify_claim(ctx.repo, sha, args.handle)  # before the push, not after
-    coord_git.push_claim(ctx.repo, args.task, sha)
-    payload = {**record, "claim_ref": coord_git.claim_ref(args.task), "claim_sha": sha}
-    _print(args, payload, f"{args.task} claimed by {args.handle} until {record['expires_at']} ({sha[:12]})")
-    return OK
-
-
-def cmd_beat(ctx: Ctx) -> int:
-    args = ctx.args
-    verify = not args.allow_unsigned
-    if verify and not args.sign_key:
-        raise LedgerError("beat must be signed: pass --sign-key (only the holder can renew)")
-    claims = coord_git.fetch_claims(ctx.repo)
-    if args.task not in claims:
-        raise coord_git.CoordError(f"{args.task} has no claim (it may have been settled or reaped)")
-    old_sha = claims[args.task]
-    record = coord_git.load_claim(ctx.repo, args.task, old_sha, verify=verify)
-    if record.get("handle") != args.handle:
-        raise coord_git.ClaimConflict(f"{args.task} is held by {record.get('handle')}, not {args.handle}")
-    if coord_git.is_expired(record, ctx.clock.now()):
-        raise coord_git.ClaimConflict(f"{args.task}: the claim expired at {record.get('expires_at')}; claim it again")
-    ttl = _claim_ttl(ctx, args.ttl or record.get("ttl"))
-    record["expires_at"] = int(ctx.clock.now() + ttl)
-    record["ttl"] = ttl
-    record["renewals"] = int(record.get("renewals", 0)) + 1
-    new_sha = coord_git.claim_commit(ctx.repo, record, args.sign_key)
-    if verify:
-        coord_git.verify_claim(ctx.repo, new_sha, args.handle)
-    coord_git.push_claim(ctx.repo, args.task, new_sha, force_lease=old_sha)
-    _print(args, {**record, "claim_sha": new_sha}, f"{args.task} renewed until {record['expires_at']}")
-    return OK
-
-
-def cmd_release(ctx: Ctx) -> int:
-    args = ctx.args
-    verify = not args.allow_unsigned
-    claims = coord_git.fetch_claims(ctx.repo)
-    if args.task not in claims:
-        _print(args, {"task": args.task, "released": False}, f"{args.task} had no claim")
-        return OK
-    sha = claims[args.task]
-    record = coord_git.read_claim(ctx.repo, args.task, sha)
-    if record.get("handle") != args.handle:
-        raise coord_git.ClaimConflict(f"{args.task} is held by {record.get('handle')}, not {args.handle}")
-    if verify:
-        coord_git.prove_handle(ctx.repo, args.handle, args.sign_key)
-    coord_git.delete_claim(ctx.repo, args.task, sha)
-    if args.reason:
-        try:
-            ctx.ledger.add_dead(args.task, args.reason, args.note, actor=args.handle)
-        except Exception:  # noqa: BLE001 - an unknown task must not block the release
-            pass
-    _print(args, {"task": args.task, "released": True, "reason": args.reason}, f"{args.task} released")
-    return OK
-
-
-def cmd_reap(ctx: Ctx) -> int:
-    args = ctx.args
-    reaped = coord_git.reap(ctx.repo, ctx.clock.now(), dry_run=args.dry_run, verify=not args.allow_unsigned)
-    text = "\n".join(f"{item['task']}\t{item['handle']}\t{item.get('reason', '')}" for item in reaped) or "(nothing expired)"
-    _print(args, {"reaped": reaped, "dry_run": args.dry_run}, text)
-    return OK
-
-
 def cmd_merge(ctx: Ctx) -> int:
     args = ctx.args
     task = ctx.ledger.load(args.task)
     if task["state"] not in ("review", "approved"):
         raise LedgerError(f"{args.task} is {task['state']}: only review/approved can be merged")
-    claims = coord_git.fetch_claims(ctx.repo)
-    if args.task in claims:
-        record = coord_git.read_claim(ctx.repo, args.task, claims[args.task])
-        forged = not args.allow_unsigned and not coord_git.is_verified(ctx.repo, args.task, claims[args.task])
-        if forged:
-            print(f"warning: ignoring {args.task}'s claim: not signed by {record.get('handle')!r}", file=sys.stderr)
-        elif not coord_git.is_expired(record, ctx.clock.now()):
-            raise coord_git.ClaimConflict(
-                f"{args.task} is still claimed by {record.get('handle')} until {record.get('expires_at')}"
-            )
     branch = f"agent/{task['lineage']}/{task['id']}"
     # Pin the commit once: the gate judges exactly this sha and exactly this sha is merged.
     # Before v0.7.0 the merge worktree was created once and never moved, so a re-run gated

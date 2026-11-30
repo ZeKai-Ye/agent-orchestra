@@ -14,7 +14,7 @@ Configurations (bench/configs.json) differ in exactly one thing at a time:
 * ``agent_env``     - extra environment for the agent (feature flags for an adapter).
 
 Results go to ``ledger/bench/<run-id>.json`` (+ ``.md``) and one line per run is appended
-to ``ledger/bench/history.jsonl``, so versions can be compared later. See docs/16-bench.md.
+to ``ledger/bench/history.jsonl``, so versions can be compared later. See docs/06-bench.md.
 """
 
 from __future__ import annotations
@@ -878,7 +878,7 @@ def render(payload: dict) -> str:
         lines += [
             "",
             f"Token cost is unknown for: {', '.join(unmetered)}. The agent did not write ORCHESTRA_USAGE_FILE "
-            "(docs/16-bench.md §4); cost comparisons are not possible for those configs.",
+            "(docs/06-bench.md §4); cost comparisons are not possible for those configs.",
         ]
     return "\n".join(lines) + "\n"
 

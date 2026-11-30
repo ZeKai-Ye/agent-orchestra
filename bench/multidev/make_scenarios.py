@@ -1,4 +1,4 @@
-"""Generate bench/multidev/*.json (docs/17 §7.3). Edit here, then run this file.
+"""Generate bench/multidev/*.json (docs/06 §6). Edit here, then run this file.
 
 Every scenario: three developers who own one domain each (billing, notify, core), two
 agents each, working in different hours of the day. Items arrive over the first hours;

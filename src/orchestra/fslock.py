@@ -9,7 +9,7 @@ critical sections with an OS advisory lock on a sidecar file:
 
 Both are advisory, which is fine: the only contenders are our own processes. Locks
 live under ``.orchestra/locks/`` (never in ``ledger/``) so they cannot be committed
-and cannot show up in a diff. See docs/03 section 3 and ADR 0004.
+and cannot show up in a diff. See docs/02 §2.1 and ADR 0004.
 """
 
 from __future__ import annotations
