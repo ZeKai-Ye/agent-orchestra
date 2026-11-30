@@ -1,27 +1,25 @@
 """Cross-machine coordination board: one git ref, compare-and-swap on the whole table.
 
-Why one ref (docs/17 §2.2, G1): per-task claim refs (`refs/claims/<task>`, ADR 0010) are
-created independently, so "check that no other claim overlaps my paths, then push mine" is
+Why one ref (docs/01 §3.2, G1): per-task claim refs (the removed `refs/claims/<task>`,
+ADR 0010) are created independently, so "check that no other claim overlaps my paths, then push mine" is
 not atomic - two developers pushing two different refs both succeed. Here every
-reservation, the task-id counter, cross-domain grants and approvals live in one commit
+reservation, the task-id counter and the approvals live in one commit
 on `refs/orchestra/board`. A change is: fetch -> apply a pure function to the JSON ->
 commit with the old tip as parent -> `push --force-with-lease=<ref>:<old>`. If someone
 else moved the ref, the push fails and the whole function is re-applied to the new state.
 
-The pure functions (``claim``, ``split``, ``check_merge`` ...) take and mutate a plain
-dict, so policy is unit-testable without git. ``Board.transact`` is the only git code.
+The pure functions (``claim``, ``check_merge`` ...) take and mutate a plain dict, so
+policy is unit-testable without git. ``Board.transact`` is the only git code.
 
-Cross-domain work has two interchangeable policies (``[coordination] cross_domain``):
+Cross-domain work is published as an issue (docs/05 §3). Claiming it blocks only the
+paths it declares; tasks already holding overlapping paths are drained (the issue is
+``pending`` until they finish), new overlapping claims are refused. One blocking issue
+per domain, a short TTL and a hard maximum block time. Every touched domain's owner
+signs the merge. With ``[coordination] stack = true``, work blocked by an issue whose
+change already passed its gate may build on top of it (docs/05 §4).
 
-* ``issue`` - a cross-domain task is published as an issue. Claiming it blocks only the
-  paths it declares; tasks already holding overlapping paths are drained (the issue is
-  ``pending`` until they finish), new overlapping claims are refused. One blocking issue
-  per domain, a short TTL and a hard maximum block time. Every touched domain's owner
-  signs the merge.
-* ``split`` - a cross-domain task cannot be claimed as one. Either it is split into a
-  contract child (interface files only) plus one child per domain, all reserved in one
-  CAS, or each foreign domain's owner signs a one-shot grant up front; within the grant
-  the author's own signature is enough.
+The alternative "split into per-domain children, or get a signed grant" was measured
+against this and removed (docs/05 §5.1).
 
 Signatures are OpenSSH (`ssh-keygen -Y sign/verify`) against `handles/<name>.pub`, so an
 approval made on one machine verifies on every other (G4), and a name cannot be claimed
@@ -46,17 +44,15 @@ from .paths import is_within, matches_any, normalize, normalize_many, overlaps
 BOARD_REF = "refs/orchestra/board"
 BOARD_FILE = "board.json"
 UNOWNED = "_unowned"
-MODES = ("issue", "split")
+MODES = ("issue",)   # the only cross-domain policy left; see the module docstring
 
 DEFAULT_COORDINATION = {
     "cross_domain": "issue",
     "task_ttl": 4 * 3600,
     "issue_ttl": 2 * 3600,
     "issue_max_block": 24 * 3600,
-    "grant_ttl": 24 * 3600,
-    "grant_max_files": 3,
     # issue mode: work blocked by an issue whose change is finished and under review may build
-    # on top of it (a stacked change) instead of waiting for the merge (docs/17 §10.4)
+    # on top of it (a stacked change) instead of waiting for the merge (docs/05 §4)
     "stack": False,
 }
 
@@ -90,16 +86,13 @@ class BoardRefused(BoardError):
 class Policy:
     domains: dict            # name -> {"paths": [...], "owners": [...]}
     interfaces: tuple        # path patterns or prefixes that are shared contracts
-    mode: str = "issue"
     task_ttl: int = DEFAULT_COORDINATION["task_ttl"]
     issue_ttl: int = DEFAULT_COORDINATION["issue_ttl"]
     issue_max_block: int = DEFAULT_COORDINATION["issue_max_block"]
-    grant_ttl: int = DEFAULT_COORDINATION["grant_ttl"]
-    grant_max_files: int = DEFAULT_COORDINATION["grant_max_files"]
     stack: bool = False
 
     @classmethod
-    def from_config(cls, config, mode: str | None = None) -> "Policy":
+    def from_config(cls, config) -> "Policy":
         coordination = {**DEFAULT_COORDINATION, **(config.get("coordination", {}) or {})}
         domains = {}
         for name, spec in (config.domains() or {}).items():
@@ -109,14 +102,14 @@ class Policy:
                     "owners": [str(o) for o in spec.get("owners", [])],
                 }
         interfaces = tuple(str(p) for p in (config.get("interfaces.paths", []) or []))
-        chosen = mode or str(coordination["cross_domain"])
+        chosen = str(coordination["cross_domain"])
         if chosen not in MODES:
-            raise BoardRefused(f"[coordination] cross_domain must be one of {MODES}, not {chosen!r}")
+            raise BoardRefused(f"[coordination] cross_domain must be one of {MODES}, not {chosen!r} "
+                               "(split mode was removed; see docs/05 §5.1)")
         return cls(
-            domains=domains, interfaces=interfaces, mode=chosen,
+            domains=domains, interfaces=interfaces,
             task_ttl=int(coordination["task_ttl"]), issue_ttl=int(coordination["issue_ttl"]),
-            issue_max_block=int(coordination["issue_max_block"]), grant_ttl=int(coordination["grant_ttl"]),
-            grant_max_files=int(coordination["grant_max_files"]),
+            issue_max_block=int(coordination["issue_max_block"]),
             stack=bool(coordination.get("stack", False)),
         )
 
@@ -151,7 +144,7 @@ class Policy:
 # the table
 # --------------------------------------------------------------------------
 def new_board() -> dict:
-    return {"version": 1, "next_id": 1, "tasks": {}, "reservations": {}, "grants": {}, "approvals": {}}
+    return {"version": 1, "next_id": 1, "tasks": {}, "reservations": {}, "approvals": {}}
 
 
 def _paths_overlap(a: Iterable[str], b: Iterable[str]) -> list[tuple[str, str]]:
@@ -187,22 +180,19 @@ def issue_state(data: dict, task_id: str, now: float) -> str:
 
 
 def create_task(data: dict, policy: Policy, *, title: str, paths: list[str], author: str, now: float,
-                kind: str = "task", deps: list[str] | None = None, parent: str | None = None,
-                reason: str = "") -> dict:
+                kind: str = "task", deps: list[str] | None = None, reason: str = "") -> dict:
     """Allocate a board-wide id (G2: ids can no longer collide across clones)."""
 
     norm = normalize_many(paths)
     if not norm:
         raise BoardRefused("a task needs at least one path")
-    if kind == "issue" and policy.mode != "issue":
-        raise BoardRefused("issues are only used when [coordination] cross_domain = 'issue'", "mode")
     domains = policy.domains_for(norm)
     task_id = f"T-{int(data['next_id']):04d}"
     data["next_id"] = int(data["next_id"]) + 1
     task = {
         "id": task_id, "title": title, "paths": norm, "domains": domains, "kind": kind,
         "state": "open", "author": author, "created_at": now, "deps": list(deps or []),
-        "parent": parent, "children": [], "reason": reason,
+        "reason": reason,
     }
     data["tasks"][task_id] = task
     return task
@@ -243,21 +233,12 @@ def _check_overlaps(data: dict, task: dict, now: float, *, as_issue: bool,
         if as_issue:
             state = "pending"        # drain: the issue waits for in-flight work, it does not interrupt it
             continue
-        holder = other.get("holder") or f"reserved for split of {other.get('parent')}"
+        holder = other.get("holder")
         raise BoardConflict(
             f"{task['id']}: {hits[0][0]} overlaps {other_id} ({holder})",
             f"held_by:{other_id}", {"holder": other.get("holder"), "task": other_id, "paths": hits},
         )
     return state
-
-
-def _valid_grants(data: dict, task: dict, holder: str, domain: str, now: float) -> list[dict]:
-    out = []
-    for grant in data["grants"].values():
-        if (grant["task"] == task["id"] and grant["grantee"] == holder and grant["domain"] == domain
-                and not grant.get("used") and float(grant["expires_at"]) > now):
-            out.append(grant)
-    return out
 
 
 def claim(data: dict, policy: Policy, task_id: str, holder: str, now: float) -> dict:
@@ -275,8 +256,7 @@ def claim(data: dict, policy: Policy, task_id: str, holder: str, now: float) -> 
         raise BoardConflict(f"{task_id} is held by {existing['holder']}", f"held_by:{task_id}")
 
     cross = [d for d in task["domains"] if d != UNOWNED]
-    used_grants: list[str] = []
-    stacked: list | None = [] if policy.mode == "issue" and policy.stack else None
+    stacked: list | None = [] if policy.stack else None
     if task["kind"] == "issue":
         for other_id, other in live.items():
             if other_id != task_id and other.get("kind") == "issue" and set(other.get("domains", [])) & set(task["domains"]):
@@ -288,44 +268,23 @@ def claim(data: dict, policy: Policy, task_id: str, holder: str, now: float) -> 
                     f"blocking issue {other_id}", f"domain_has_issue:{other_id}", {"issue": other_id},
                 )
     elif len(cross) > 1 and task["kind"] == "task":
-        if policy.mode == "issue":
-            raise BoardRefused(
-                f"{task_id} spans domains {cross}: publish it as an issue (kind=issue) instead",
-                "cross_domain", {"domains": cross},
-            )
-        # split mode: every domain the holder does not own needs an unused grant covering its paths
-        for domain in cross:
-            if holder in policy.owners(domain):
-                continue
-            mine = [p for p in task["paths"] if policy.domain_of(p) == domain]
-            grants = [g for g in _valid_grants(data, task, holder, domain, now)
-                      if all(any(is_within(p, gp) for gp in g["paths"]) for p in mine)]
-            if not grants:
-                raise BoardRefused(
-                    f"{task_id} spans domains {cross}: split it, or get a grant from an owner of {domain} "
-                    f"({', '.join(policy.owners(domain)) or 'no owner'})", f"needs_grant:{domain}",
-                    {"domain": domain, "owners": policy.owners(domain)},
-                )
-            used_grants.append(grants[0]["id"])
+        raise BoardRefused(
+            f"{task_id} spans domains {cross}: publish it as an issue (kind=issue) instead",
+            "cross_domain", {"domains": cross},
+        )
 
     as_issue = task["kind"] == "issue"
-    if existing and existing.get("holder") is None:
-        state = "active"            # pre-reserved by a split: the paths are already ours
-    else:
-        state = _check_overlaps(data, task, now, as_issue=as_issue, stacked=stacked)
+    state = _check_overlaps(data, task, now, as_issue=as_issue, stacked=stacked)
     ttl = policy.issue_ttl if as_issue else policy.task_ttl
     res = {
         "task": task_id, "holder": holder, "paths": task["paths"], "domains": task["domains"],
         "kind": "issue" if as_issue else "task", "since": now, "expires_at": now + ttl, "ttl": ttl,
-        "grants": used_grants,
     }
     if stacked:
         res["stacked_on"] = sorted(stacked)
     if as_issue:
         res["max_until"] = now + policy.issue_max_block
     data["reservations"][task_id] = res
-    for gid in used_grants:
-        data["grants"][gid]["used"] = True
     task["state"] = "claimed"
     task["holder"] = holder
     return {**res, "state": state if as_issue else "active"}
@@ -369,10 +328,6 @@ def release(data: dict, task_id: str, holder: str, now: float, *, done: bool) ->
     data["reservations"].pop(task_id, None)
     task["state"] = "done" if done else "open"
     task.pop("holder", None)
-    if done and task.get("parent"):
-        parent = data["tasks"].get(task["parent"])
-        if parent and all(data["tasks"][c]["state"] == "done" for c in parent.get("children", [])):
-            parent["state"] = "done"
     return task
 
 
@@ -380,8 +335,7 @@ def widen(data: dict, policy: Policy, task_id: str, holder: str, paths: list[str
     """Add paths to a held task (the work turned out to need them).
 
     The new paths must be free. An issue may widen into any domain; any other task may only
-    widen inside the domains it already has (otherwise it is cross-domain work: an issue,
-    a split or a grant).
+    widen inside the domains it already has (otherwise it is cross-domain work: an issue).
     """
 
     task = _task(data, task_id)
@@ -403,7 +357,7 @@ def widen(data: dict, policy: Policy, task_id: str, holder: str, paths: list[str
 
 
 def drop(data: dict, task_id: str, holder: str, now: float, *, reason: str) -> dict:
-    """Withdraw a task (e.g. replaced by an issue or a wider, granted task)."""
+    """Withdraw a task (e.g. replaced by an issue)."""
 
     task = _task(data, task_id)
     res = data["reservations"].get(task_id)
@@ -417,7 +371,7 @@ def drop(data: dict, task_id: str, holder: str, now: float, *, reason: str) -> d
 
 
 def reap(data: dict, now: float) -> list[dict]:
-    """Drop expired reservations; their tasks return to ``open`` (split pre-reservations stay)."""
+    """Drop expired reservations; their tasks return to ``open``."""
 
     reaped = []
     live = live_reservations(data, now)
@@ -434,66 +388,9 @@ def reap(data: dict, now: float) -> list[dict]:
     return reaped
 
 
-def split(data: dict, policy: Policy, parent_id: str, children: list[dict], author: str, now: float) -> list[dict]:
-    """Split a cross-domain task into contract + per-domain children, reserved all at once.
-
-    ``children``: ``[{"title", "paths", "contract": bool}]``. Rules: each child lies in one
-    domain; children are disjoint; every parent path is covered; interface files appear
-    only in contract children; non-contract children depend on all contract children.
-    """
-
-    if policy.mode != "split":
-        raise BoardRefused("split is only used when [coordination] cross_domain = 'split'", "mode")
-    parent = _task(data, parent_id)
-    if parent["state"] != "open":
-        raise BoardRefused(f"{parent_id} is {parent['state']}", "state")
-    specs = []
-    for child in children:
-        paths = normalize_many(child["paths"])
-        # files outside every domain (shared tests, docs) do not count as a second domain
-        domains = [d for d in policy.domains_for(paths) if d != UNOWNED] or [UNOWNED]
-        if len(domains) != 1:
-            raise BoardRefused(f"child {child.get('title')!r} spans {domains}: each child stays in one domain", "child_domains")
-        contract = bool(child.get("contract"))
-        for path in paths:
-            if policy.is_interface(path) and not contract:
-                raise BoardRefused(f"{path} is an interface file: only a contract child may change it", "interface_in_child")
-        specs.append({"title": child["title"], "paths": paths, "contract": contract, "domain": domains[0]})
-    for i, a in enumerate(specs):
-        for b in specs[i + 1:]:
-            if _paths_overlap(a["paths"], b["paths"]):
-                raise BoardRefused(f"children {a['title']!r} and {b['title']!r} overlap", "children_overlap")
-    for path in parent["paths"]:
-        if not any(overlaps(path, p) for spec in specs for p in spec["paths"]):
-            raise BoardRefused(f"{path} of {parent_id} is not covered by any child", "uncovered")
-
-    # check every child's paths against live reservations before writing anything
-    probe = {"id": "(split)", "paths": [p for spec in specs for p in spec["paths"]]}
-    _check_overlaps(data, probe, now, as_issue=False)
-
-    created = []
-    contract_ids: list[str] = []
-    for spec in sorted(specs, key=lambda s: not s["contract"]):
-        deps = [] if spec["contract"] else list(contract_ids)
-        child = create_task(data, policy, title=spec["title"], paths=spec["paths"], author=author, now=now,
-                            kind="contract" if spec["contract"] else "child", deps=deps, parent=parent_id)
-        if spec["contract"]:
-            contract_ids.append(child["id"])
-        data["reservations"][child["id"]] = {
-            "task": child["id"], "holder": None, "paths": child["paths"], "domains": child["domains"],
-            "kind": "split", "parent": parent_id, "since": now,
-            "expires_at": now + policy.issue_max_block, "ttl": policy.issue_max_block,
-        }
-        created.append(child)
-    parent["state"] = "split"
-    parent["children"] = [c["id"] for c in created]
-    return created
-
-
 # --------------------------------------------------------------------------
-# signatures: grants and approvals
+# signatures: approvals
 # --------------------------------------------------------------------------
-GRANT_NS = "orchestra-grant"
 APPROVAL_NS = "orchestra-approval"
 
 
@@ -525,26 +422,6 @@ def ssh_verify(repo: Path, signer: str, namespace: str, data: bytes, signature: 
     return proc.returncode == 0
 
 
-def grant_payload(task: str, grantee: str, domain: str, paths: list[str], max_files: int, expires_at: float) -> dict:
-    return {"task": task, "grantee": grantee, "domain": domain, "paths": normalize_many(paths),
-            "max_files": int(max_files), "expires_at": float(expires_at)}
-
-
-def add_grant(data: dict, policy: Policy, repo: Path, *, payload: dict, signer: str, signature: str) -> dict:
-    if policy.mode != "split":
-        raise BoardRefused("grants are only used when [coordination] cross_domain = 'split'", "mode")
-    if signer not in policy.owners(payload["domain"]):
-        raise BoardRefused(f"{signer} does not own {payload['domain']}", "not_owner")
-    if not ssh_verify(repo, signer, GRANT_NS, canonical(payload), signature):
-        raise BoardRefused(f"grant signature does not verify for {signer}", "bad_signature")
-    if any(policy.is_interface(p) for p in payload["paths"]):
-        raise BoardRefused("a grant cannot cover interface files: split the task instead", "interface_in_grant")
-    gid = f"G-{len(data['grants']) + 1:04d}"
-    grant = {**payload, "id": gid, "signer": signer, "signature": signature, "used": False}
-    data["grants"][gid] = grant
-    return grant
-
-
 def approval_payload(task: str, subject: str, signer: str) -> dict:
     return {"task": task, "subject": subject, "signer": signer}
 
@@ -561,13 +438,10 @@ def required_approvals(data: dict, policy: Policy, task_id: str, diff_files: lis
     """Who must sign before ``task_id`` merges: one entry per requirement.
 
     The author always signs their own result. Each touched domain the author does not own
-    needs one of its owners - unless (split mode) a grant the author used covers those
-    files, stays within ``max_files`` and touches no interface file.
+    needs one of its owners.
     """
 
-    task = _task(data, task_id)
-    res = data["reservations"].get(task_id, {})
-    used = [data["grants"][g] for g in res.get("grants", []) if g in data["grants"]]
+    _task(data, task_id)
     needs = [{"domain": None, "any_of": [author], "why": "author"}]
     by_domain: dict[str, list[str]] = {}
     for path in normalize_many(diff_files):
@@ -576,15 +450,7 @@ def required_approvals(data: dict, policy: Policy, task_id: str, diff_files: lis
         owners = policy.owners(domain)
         if not owners or author in owners:
             continue
-        if policy.mode == "split":
-            covering = [g for g in used if g["domain"] == domain
-                        and all(any(is_within(f, gp) for gp in g["paths"]) for f in files)
-                        and len(files) <= int(g["max_files"])
-                        and not any(policy.is_interface(f) for f in files)]
-            if covering:
-                continue
         needs.append({"domain": domain, "any_of": owners, "why": "owner", "files": files})
-    del task
     return needs
 
 
@@ -668,7 +534,7 @@ class Board:
 
 
 def patch_subject(repo: Path, base: str, head: str) -> str:
-    """Stable id of a change: survives a rebase that does not alter the patch (docs/17 R4)."""
+    """Stable id of a change: survives a rebase that does not alter the patch (docs/05 §1, G7)."""
 
     diff = _git(Path(repo), "diff", f"{base}..{head}").stdout
     proc = subprocess.run(["git", "patch-id", "--stable"], cwd=str(repo), input=diff, capture_output=True)

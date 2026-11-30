@@ -6,7 +6,7 @@
     "after a delivered attempt and record its veto), critic_cmd (explicit critic command), agent_cmd",
     "(overrides --agent-cmd), agent_env (extra env, e.g. a feature flag read by the adapter),",
     "orchestra (TOML overrides for the fixture's config/orchestra.toml), default (false: only run",
-    "when named with --config). See docs/16-bench.md."
+    "when named with --config). See docs/06-bench.md."
   ],
   "baseline": {
     "mode": "single",

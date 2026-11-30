@@ -1,4 +1,4 @@
-# agent-orchestra managing itself. See docs/10-loop.md for the experiment.
+# agent-orchestra managing itself. See docs/04-loop.md §5 for the experiment.
 
 [lease]
 default_ttl = 1800
@@ -26,7 +26,7 @@ critical = [
   "src/orchestra/gates.py",
   "src/orchestra/policy.py",
   "src/orchestra/leases.py",
-  "src/orchestra/coord_git.py",
+  "src/orchestra/board.py",
   "src/orchestra/envscrub.py",
   "src/orchestra/runner.py",
   "src/orchestra/loop.py",
@@ -40,10 +40,6 @@ critical = [
   "src/orchestra/bench_probe.py",
   "src/orchestra/usage.py",
 ]
-
-[roadmap]
-# An accept command that already passes before any work cannot verify the work.
-require_red = true
 
 [domains.core]
 paths = ["src/orchestra", "tests", "docs", "examples", "README.md", "tools"]

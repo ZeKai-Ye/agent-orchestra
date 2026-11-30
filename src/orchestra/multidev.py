@@ -1,16 +1,16 @@
-"""Multi-developer bench: several developers, each with agents, sharing one trunk (docs/17 §7.3).
+"""Multi-developer bench: several developers, each with agents, sharing one trunk (docs/06 §6).
 
-The question it answers: with the same work arriving the same way, which cross-domain
-policy (``issue`` or ``split``, see ``board.py``) leaves a correct trunk at the lowest cost
-in blocking, review time and agent time? ``none`` is today's behaviour (no cross-machine
-coordination, author-only approval) and is reported for reference. ``ghflow`` is the
-baseline to beat (docs/17 §10): GitHub flow with CODEOWNERS and a merge queue - no claims,
-every touched domain's owner reviews the whole PR, the queue retests on the latest trunk.
-``stack`` is issue mode plus building on a gated issue and per-domain partial review.
+The question it answers: with the same work arriving the same way, which coordination
+leaves a correct trunk at the lowest cost in blocking, review time and agent time?
+``none`` is no cross-machine coordination with author-only approval, reported for
+reference. ``ghflow`` is the baseline to beat (docs/05 §5.2): GitHub flow with CODEOWNERS
+and a merge queue - no claims, every touched domain's owner reviews the whole PR, the
+queue retests on the latest trunk. ``issue`` is the board's cross-domain issue (docs/05
+§3); ``stack`` is issue plus building on a gated issue and per-domain partial review.
 
 This is a discrete-time simulation, deliberately honest about what it is:
 
-* The *policy* is the real code: every claim, issue, split, grant, release and merge
+* The *policy* is the real code: every claim, issue, release and merge
   check goes through the pure functions in ``board.py`` (the same ones the git-backed
   board runs). ``--git-board`` routes them through a real bare origin and per-developer
   clones instead of an in-memory dict, to show the two give the same result.
@@ -22,9 +22,9 @@ This is a discrete-time simulation, deliberately honest about what it is:
   trunk, and the score is the hidden tests run on the final trunk.
 * The *humans* are a model: each developer is online for a window of the day and reviews
   FIFO; review time is proportional to the diff size (k, 2026-11-29: assume a review takes
-  time proportional to the amount of work). Grants cost a short fixed review.
+  time proportional to the amount of work).
 
-What the numbers can and cannot say is in docs/17 §7.3 and docs/00 (E7-E9).
+What the numbers can and cannot say is in docs/05 §5.4 and docs/00 (E7-E9).
 """
 
 from __future__ import annotations
@@ -53,14 +53,11 @@ MAX_REWORK = 3
 REWORK_FACTOR = 0.5          # a rework (rebase + fix) costs half the original work
 MIN_REVIEW_MINUTES = 2.0
 MINUTES_PER_LINE = 0.5
-GRANT_MINUTES_BASE = 2.0
-GRANT_MINUTES_PER_FILE = 1.0
 # Probability that an agent's rework after someone else's change resolves it wrongly: it keeps
 # its own side (re-applies what it wrote against the old trunk). An assumption, not a measurement;
-# 0 reproduces the earlier "rework always succeeds" model. See docs/17 §10.
+# 0 reproduces the earlier "rework always succeeds" model. See docs/05 §5.2.
 RESOLVE_ERROR = 0.3
-MODES = ("none", "ghflow", "issue", "stack", "split")
-ISSUE_MODES = ("issue", "stack")   # stack = issue + building on a gated issue (docs/17 §10.4)
+MODES = ("none", "ghflow", "issue", "stack")
 UNCOORDINATED = ("none", "ghflow")   # no shared board: plain git, conflicts found at gate / merge
 
 
@@ -97,11 +94,9 @@ def _policy(scenario: dict, mode: str) -> B.Policy:
         domains={k: {"paths": [normalize(p) for p in v["paths"]], "owners": list(v["owners"])}
                  for k, v in scenario["domains"].items()},
         interfaces=tuple(scenario.get("interfaces", [])),
-        mode=mode if mode in B.MODES else "issue",
         stack=mode == "stack",
         task_ttl=int(coordination["task_ttl"]), issue_ttl=int(coordination["issue_ttl"]),
-        issue_max_block=int(coordination["issue_max_block"]), grant_ttl=int(coordination["grant_ttl"]),
-        grant_max_files=int(coordination["grant_max_files"]),
+        issue_max_block=int(coordination["issue_max_block"]),
     )
 
 
@@ -153,11 +148,11 @@ class Unit:
     dev: str
     paths: list
     hours: float
-    kind: str                # task | issue | contract | child | granted
+    kind: str                # task | issue
     created: float
     variant: str | None = None
     discover_after: float | None = None
-    state: str = "ready"     # ready | pending | working | approving | wait_grants | merged | failed | replaced
+    state: str = "ready"     # ready | pending | working | approving | merged | failed | replaced
     remaining: float = 0.0
     snapshot: dict = field(default_factory=dict)
     writes: dict = field(default_factory=dict)
@@ -170,7 +165,6 @@ class Unit:
     approved: set = field(default_factory=set)
     gated_trunk: str = ""
     final: bool = True       # merging it counts towards the item
-    grants_pending: int = 0
     stacked_on: dict = field(default_factory=dict)   # issue uid -> its subject this unit built on
     stacked_history: list = field(default_factory=list)
     first_view: tuple | None = None   # what was merged when the agent first started
@@ -183,9 +177,8 @@ class Review:
     minutes: float
     unit: str
     subject: str
-    kind: str                # approval | grant
+    kind: str                # approval
     signer: str
-    payload: dict | None = None
 
 
 class Sim:
@@ -193,7 +186,7 @@ class Sim:
                  git_board_dir: Path | None = None, jitter: bool = True, limit: float = LIMIT_HOURS,
                  resolve_error: float = RESOLVE_ERROR, partial_review: bool | None = None) -> None:
         self.limit = limit
-        # docs/17 §10.4: part of the improved mode, switchable on its own for measuring
+        # docs/05 §4: part of the improved mode, switchable on its own for measuring
         self.partial_review = (mode == "stack") if partial_review is None else partial_review
         self.resolve_error = resolve_error
         self.err_rng = random.Random(f"resolve:{scenario['id']}:{seed}")
@@ -229,16 +222,15 @@ class Sim:
         self.order: list[str] = []
         self.started_items: set[str] = set()
         self.queues: dict[str, list[Review]] = {d: [] for d in self.devs}
-        self.split_waits: list = []
         self.now = 0.0
         self.local_seq = 0
         self.m = {
             "blocked_unit_hours": 0.0, "blocked_by_issue_hours": 0.0, "blocked_by_reservation_hours": 0.0,
             "blocked_by_dependency_hours": 0.0, "reservations_lost": 0, "widened": 0,
             "reworks": 0, "text_conflicts": 0, "gate_failures": 0, "merge_conflicts": 0,
-            "signatures": 0, "review_minutes": 0.0, "wasted_review_minutes": 0.0, "grant_minutes": 0.0,
-            "grants": 0, "unreviewed_foreign_lines": 0, "agent_hours": 0.0, "discovery_hours": 0.0,
-            "issues": 0, "splits": 0, "approval_wait_hours": 0.0, "board_ops": 0, "board_retries": 0,
+            "signatures": 0, "review_minutes": 0.0, "wasted_review_minutes": 0.0,
+            "unreviewed_foreign_lines": 0, "agent_hours": 0.0, "discovery_hours": 0.0,
+            "issues": 0, "approval_wait_hours": 0.0, "board_ops": 0, "board_retries": 0,
             "stacked": 0, "restacks": 0,
         }
         self.item_stats = {i: {"merged_at": None, "blocked": 0.0, "reworks": 0} for i in self.items}
@@ -290,16 +282,6 @@ class Sim:
     def finish_review(self, review: Review) -> None:
         unit = self.units.get(review.unit)
         if unit is None:
-            return
-        if review.kind == "grant":
-            payload = review.payload
-            self.tx(review.signer, lambda d: d["grants"].__setitem__(
-                f"G-{len(d['grants']) + 1:04d}",
-                {**payload, "id": f"G-{len(d['grants']) + 1:04d}", "signer": review.signer, "signature": "sim", "used": False}))
-            self.m["grants"] += 1
-            unit.grants_pending -= 1
-            if unit.grants_pending == 0 and unit.state == "wait_grants":
-                unit.state = "ready"
             return
         if unit.state != "approving" or unit.subject != review.subject:
             return
@@ -415,7 +397,6 @@ class Sim:
         return sum(1 for u in self.units.values() if u.dev == dev and u.state == "working")
 
     def schedule(self) -> None:
-        self.attempt_splits()
         for uid in list(self.order):
             unit = self.units[uid]
             if unit.state == "pending":
@@ -461,75 +442,11 @@ class Sim:
         now = self.board_now()
         self.tx(unit.dev, lambda d: B.drop(d, unit.uid, unit.dev, now, reason="cross_domain"))
         unit.state = "replaced"
-        if self.mode in ISSUE_MODES:
-            task = self.tx(unit.dev, lambda d: B.create_task(
-                d, self.policy, title=item["title"] + " (issue)", paths=item["needs"], author=unit.dev,
-                now=now, kind="issue", reason="needs_cross_domain"))
-            self.m["issues"] += 1
-            self.new_unit(item, dev=unit.dev, paths=item["needs"], hours=item["hours"], kind="issue", uid=task["id"])
-            return
-        own = {d for d, spec in self.policy.domains.items() if unit.dev in spec["owners"]}
-        foreign = [p for p in item["needs"] if self.policy.domain_of(p) not in own | {B.UNOWNED}]
-        needs_split = any(self.policy.is_interface(p) for p in item["needs"]) or len(foreign) > self.policy.grant_max_files
-        parent = self.tx(unit.dev, lambda d: B.create_task(
-            d, self.policy, title=item["title"], paths=item["needs"], author=unit.dev, now=now))
-        if needs_split:
-            if not item.get("split"):
-                raise ValueError(f"{self.sc['id']}/{item['id']}: needs a split plan")
-            self.split_waits.append((unit, item, parent))
-            self.attempt_splits()
-            return
-        self.request_grants(unit, item, parent, foreign)
-
-    def attempt_splits(self) -> None:
-        """A split reserves every child at once; if any child path is held, wait and retry."""
-
-        for entry in list(self.split_waits):
-            unit, item, parent = entry
-            plan = item["split"]
-            now = self.board_now()
-            try:
-                kids = self.tx(unit.dev, lambda d: B.split(d, self.policy, parent["id"], [
-                    {"title": c["key"], "paths": c["paths"], "contract": bool(c.get("contract"))} for c in plan],
-                    unit.dev, now))
-            except B.BoardConflict:
-                self.m["blocked_unit_hours"] += TICK
-                self.m["blocked_by_reservation_hours"] += TICK
-                self.item_stats[item["id"]]["blocked"] += TICK
-                continue
-            self.split_waits.remove(entry)
-            self.m["splits"] += 1
-            by_paths = {tuple(sorted(normalize(p) for p in c["paths"])): c for c in plan}
-            for kid in kids:
-                spec = by_paths[tuple(kid["paths"])]
-                domain = kid["domains"][0]
-                owners = self.policy.owners(domain)
-                dev = unit.dev if unit.dev in owners or not owners else owners[0]
-                scale = float(item["hours"]) / max(1e-9, float(self.sc_item(item["id"])["hours"]))
-                hours = max(TICK, round(float(spec.get("hours", item["hours"])) * scale / TICK) * TICK)
-                self.new_unit(item, dev=dev, paths=kid["paths"], hours=hours, kind=kid["kind"], uid=kid["id"],
-                              variant=spec.get("variant"))
-
-    def request_grants(self, unit: Unit, item: dict, parent: dict, foreign: list) -> None:
-        now = self.board_now()
-        granted = self.new_unit(item, dev=unit.dev, paths=item["needs"], hours=item["hours"], kind="granted",
-                                uid=parent["id"])
-        by_domain: dict[str, list[str]] = {}
-        for path in foreign:
-            by_domain.setdefault(self.policy.domain_of(path), []).append(path)
-        granted.state = "wait_grants"
-        granted.grants_pending = len(by_domain)
-        for domain, files in sorted(by_domain.items()):
-            signer = self.policy.owners(domain)[0]
-            payload = B.grant_payload(parent["id"], unit.dev, domain, files, self.policy.grant_max_files,
-                                      now + self.policy.grant_ttl)
-            minutes = GRANT_MINUTES_BASE + GRANT_MINUTES_PER_FILE * len(files)
-            self.m["grant_minutes"] += minutes
-            self.queues[signer].append(Review(dev=signer, minutes=minutes, unit=granted.uid, subject="",
-                                              kind="grant", signer=signer, payload=payload))
-
-    def sc_item(self, item_id: str) -> dict:
-        return next(i for i in self.sc["items"] if i["id"] == item_id)
+        task = self.tx(unit.dev, lambda d: B.create_task(
+            d, self.policy, title=item["title"] + " (issue)", paths=item["needs"], author=unit.dev,
+            now=now, kind="issue", reason="needs_cross_domain"))
+        self.m["issues"] += 1
+        self.new_unit(item, dev=unit.dev, paths=item["needs"], hours=item["hours"], kind="issue", uid=task["id"])
 
     # -- gate, approvals, merge ------------------------------------------------
     def base_of(self, unit: Unit | None) -> dict:
@@ -597,10 +514,6 @@ class Sim:
             extra = [p for p in follow["paths"] if p not in unit.paths]
             if not extra:
                 continue
-            if unit.kind in ("contract", "child"):
-                mine = {d for d in self.policy.domains_for(unit.paths) if d != B.UNOWNED}
-                if not mine & set(self.policy.domains_for(extra)):
-                    continue
             if self.mode not in UNCOORDINATED:
                 try:
                     self.tx(unit.dev, lambda d: B.widen(d, self.policy, unit.uid, unit.dev, extra, self.board_now()))
@@ -662,11 +575,12 @@ class Sim:
             covered = set()
             for need in unit.needs:
                 covered.update(need.get("files", []))
-            foreign_granted = [p for p in unit.writes if p not in covered
+            # every line in another owned domain must be covered by a required owner signature (P2)
+            unreviewed = [p for p in unit.writes if p not in covered
                                and self.policy.domain_of(p) not in {d for d, s in self.policy.domains.items() if unit.dev in s["owners"]}
                                and self.policy.owners(self.policy.domain_of(p))]
-            if foreign_granted:
-                self.m["unreviewed_foreign_lines"] += self.diff_lines({p: unit.writes[p] for p in foreign_granted})
+            if unreviewed:
+                self.m["unreviewed_foreign_lines"] += self.diff_lines({p: unit.writes[p] for p in unreviewed})
         minutes = max(MIN_REVIEW_MINUTES, unit.diff_lines * MINUTES_PER_LINE)
         for need in unit.needs:
             signer = unit.dev if unit.dev in need["any_of"] else need["any_of"][0]
@@ -843,7 +757,7 @@ class _GitBoardFarm:
 # validation and the experiment
 # --------------------------------------------------------------------------
 def validate(scenario: dict, tester: Tester) -> list[str]:
-    """Hidden tests red on the base, green after a serial, conflict-free run; split plans valid."""
+    """Hidden tests red on the base, green after a serial, conflict-free run."""
 
     problems = []
     for item_id, code in scenario["hidden"].items():
@@ -865,11 +779,6 @@ def validate(scenario: dict, tester: Tester) -> list[str]:
         bad = [i for i, r in res["items"].items() if not r["hidden_pass"]]
         if bad:
             problems.append(f"serial run in mode {mode}: hidden tests fail for {bad}")
-    for item in scenario["items"]:
-        if item.get("needs") and sorted(item["needs"]) != sorted(item["scope"]) and is_cross(scenario, item):
-            pol = _policy(scenario, "split")
-            if any(pol.is_interface(p) for p in item["needs"]) and not item.get("split"):
-                problems.append(f"{item['id']}: touches an interface but has no split plan")
     return problems
 
 
@@ -918,9 +827,9 @@ def _per_seed(runs: list[dict], mode: str, seed: int) -> dict:
         "blocked_by_dependency_hours": sum(r["blocked_by_dependency_hours"] for r in mine),
         "cross_lead_h": statistics.mean(leads_cross) if leads_cross else None,
         "blocked_unit_hours": sum(r["blocked_unit_hours"] for r in mine),
-        "review_minutes": sum(r["review_minutes"] + r["grant_minutes"] for r in mine),
+        "review_minutes": sum(r["review_minutes"] for r in mine),
         "wasted_review_minutes": sum(r["wasted_review_minutes"] for r in mine),
-        "signatures_per_merge": sum(r["signatures"] + r["grants"] for r in mine) / merges,
+        "signatures_per_merge": sum(r["signatures"] for r in mine) / merges,
         "agent_hours": sum(r["agent_hours"] for r in mine),
         "makespan_h": statistics.mean(r["makespan_h"] for r in mine),
         "reworks": sum(r["reworks"] for r in mine),
@@ -947,9 +856,8 @@ def summarise(runs: list[dict], modes: list[str], seeds: int) -> dict:
     for mode in modes:
         seeds_rows = [_per_seed(runs, mode, s) for s in range(seeds)]
         per_mode[mode] = {key: _stats([row[key] for row in seeds_rows]) for key in seeds_rows[0]}
-    decision = decide(per_mode) if {"issue", "split"} <= set(modes) else None
     versus = {m: versus_baseline(per_mode, m) for m in modes if m != BASELINE} if BASELINE in modes else None
-    return {"per_mode": per_mode, "decision": decision, "versus_baseline": versus}
+    return {"per_mode": per_mode, "versus_baseline": versus}
 
 
 def noise_band(a: dict, b: dict) -> float:
@@ -958,45 +866,8 @@ def noise_band(a: dict, b: dict) -> float:
     return 2 * math.sqrt((a["sd"] ** 2) / a["n"] + (b["sd"] ** 2) / b["n"])
 
 
-def decide(per_mode: dict) -> dict:
-    """The rule fixed in docs/17 §7.3 before any result was seen."""
-
-    issue, split = per_mode["issue"], per_mode["split"]
-    notes = []
-    excluded = set()
-    base = per_mode.get("none")
-    if base:
-        # rule 3: unrelated (control-scenario) work must not get worse than with no coordination
-        for name, row in (("issue", issue), ("split", split)):
-            for key, worse_if in (("control_pass", -1), ("control_lead_h", +1)):
-                if row[key]["mean"] is None or base[key]["mean"] is None:
-                    continue
-                diff = row[key]["mean"] - base[key]["mean"]
-                if diff * worse_if > noise_band(row[key], base[key]) + 1e-9:
-                    notes.append(f"rule 3: {name} makes unrelated work worse ({key} {diff:+.3f}); fix before choosing")
-                    excluded.add(name)
-    if excluded:
-        return {"winner": None, "why": "rule 3 excluded " + ", ".join(sorted(excluded)), "notes": notes}
-    main_diff = issue["cross_pass"]["mean"] - split["cross_pass"]["mean"]
-    band = noise_band(issue["cross_pass"], split["cross_pass"])
-    if abs(main_diff) > band:
-        winner = "issue" if main_diff > 0 else "split"
-        why = f"rule 1: cross-domain hidden pass differs by {main_diff:+.3f} (noise band {band:.3f})"
-    else:
-        ib, sb = issue["blocked_unit_hours"]["mean"], split["blocked_unit_hours"]["mean"]
-        if sb > 0 and ib > 2 * sb:
-            winner = "split"
-            why = (f"rule 2: within noise ({main_diff:+.3f}, band {band:.3f}) but issue blocks "
-                   f"{ib:.1f} unit-hours vs split {sb:.1f} (> 2x)")
-        else:
-            winner = "issue"
-            why = (f"rule 2: within noise ({main_diff:+.3f}, band {band:.3f}); issue's blocking "
-                   f"{ib:.1f} unit-hours is not more than 2x split's {sb:.1f}, so the simpler one")
-    return {"winner": winner, "why": why, "notes": notes}
-
-
 BASELINE = "ghflow"
-# docs/17 §10.2, fixed before the first ghflow run: (metric, +1 if higher is better)
+# docs/05 §5.2, fixed before the first ghflow run: (metric, +1 if higher is better)
 BEAT_METRICS = (("all_pass", +1), ("lead_h", -1), ("review_minutes", -1))
 
 
@@ -1034,12 +905,12 @@ def render_markdown(result: dict, meta: dict) -> str:
         ("被阻塞的单元·小时", "blocked_unit_hours", "{:.1f}"),
         ("  其中被 issue 阻塞", "blocked_by_issue_hours", "{:.1f}"),
         ("  其中被别人的预留阻塞", "blocked_by_reservation_hours", "{:.1f}"),
-        ("  其中等依赖（拆分的契约）", "blocked_by_dependency_hours", "{:.1f}"),
+        ("  其中等依赖", "blocked_by_dependency_hours", "{:.1f}"),
         ("跨 domain 条目交付时长（小时）", "cross_lead_h", "{:.1f}"),
         ("单 domain 条目交付时长（小时）", "single_lead_h", "{:.1f}"),
         ("对照场景（纯单 domain）通过率", "control_pass", "{:.3f}"),
         ("对照场景（纯单 domain）交付时长（小时）", "control_lead_h", "{:.1f}"),
-        ("人工审核分钟（含授权）", "review_minutes", "{:.0f}"),
+        ("人工审核分钟", "review_minutes", "{:.0f}"),
         ("白费的审核分钟", "wasted_review_minutes", "{:.0f}"),
         ("每次合并的签名数", "signatures_per_merge", "{:.2f}"),
         ("agent 小时（token 代理）", "agent_hours", "{:.1f}"),
@@ -1057,7 +928,7 @@ def render_markdown(result: dict, meta: dict) -> str:
     lines.append(f"- 场景：{meta['scenarios']} 个（摘要 `{meta['digest']}`），种子 {meta['seeds']} 个，模式 {', '.join(modes)}")
     lines.append(f"- agent 为脚本化（预写的改动 + 按开工时主干选版本），测试为真实运行；人按在线时段排队审核，审核时间 ∝ 改动行数")
     lines.append(f"- 返工时解错别人改动（保留自己旧版本）的概率：{meta.get('resolve_error', RESOLVE_ERROR)}")
-    lines.append("- 模式：none = 不协调、只有作者审；ghflow = GitHub flow + CODEOWNERS + 合并队列（baseline）；issue；stack = issue + 叠加在已过门禁的 issue 上 + owner 只审自己 domain 的部分；split")
+    lines.append("- 模式：none = 不协调、只有作者审；ghflow = GitHub flow + CODEOWNERS + 合并队列（baseline）；issue；stack = issue + 叠加在已过门禁的 issue 上 + owner 只审自己 domain 的部分")
     lines.append("")
     lines.append("每格是种子间的均值 ± 标准差（每个种子把所有场景加总或平均）。")
     lines.append("")
@@ -1072,14 +943,9 @@ def render_markdown(result: dict, meta: dict) -> str:
             else:
                 cells.append(fmt.format(s["mean"]) + " ± " + fmt.format(s["sd"]))
         lines.append(f"| {label} | " + " | ".join(cells) + " |")
-    decision = result["summary"].get("decision")
-    if decision:
-        lines += ["", "## 按事先定好的规则（docs/17 §7.3）", "", f"**选择：{decision['winner'] or '暂不选（规则 3）'}**", "", f"- {decision['why']}"]
-        for note in decision["notes"]:
-            lines.append(f"- {note}")
     versus = result["summary"].get("versus_baseline")
     if versus:
-        lines += ["", f"## 对 baseline（{BASELINE}）：不得有指标变差超出噪声，至少一项变好超出噪声（docs/17 §10.2）", "",
+        lines += ["", f"## 对 baseline（{BASELINE}）：不得有指标变差超出噪声，至少一项变好超出噪声（docs/05 §5.2）", "",
                   "| 模式 | 结论 | " + " | ".join(k for k, _ in BEAT_METRICS) + " |",
                   "| --- | --- | " + " | ".join("---" for _ in BEAT_METRICS) + " |"]
         for mode, v in versus.items():
@@ -1094,6 +960,6 @@ def render_markdown(result: dict, meta: dict) -> str:
         cross = [it for r in rs for it in r["items"].values() if it["cross"]]
         cp = sum(it["hidden_pass"] for it in cross) / max(1, len(cross)) if cross else float("nan")
         lines.append(f"| {sc} | {mode} | {cp:.2f} | {statistics.mean(r['blocked_unit_hours'] for r in rs):.1f} | "
-                     f"{statistics.mean(r['review_minutes'] + r['grant_minutes'] for r in rs):.0f} | "
+                     f"{statistics.mean(r['review_minutes'] for r in rs):.0f} | "
                      f"{statistics.mean(r['agent_hours'] for r in rs):.1f} | {statistics.mean(r['reworks'] for r in rs):.1f} |")
     return "\n".join(lines) + "\n"
